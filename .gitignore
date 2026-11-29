@@ -22,3 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Genome loop runtime state (the game mutates this file while it runs)
+server/genome-state.json
+server/genome-state.json.tmp
+genome-panel-proof.png

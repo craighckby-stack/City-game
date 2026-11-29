@@ -99,3 +99,56 @@ export interface LlmStatusSnapshot {
     lastError: string | null;
   };
 }
+
+// --- GENOME LOOP: the game's self-modifiable rules layer ---
+
+export type GenomeBuildingKey = 'Road' | 'Residential' | 'Commercial' | 'Industrial' | 'Park';
+
+export interface GenomeBuildingValues {
+  cost: number;
+  popGen: number;
+  incomeGen: number;
+}
+
+export interface GenomeState {
+  version: 1;
+  revision: number;
+  updatedAt: string;
+  tickRateMs: number;
+  buildings: Record<GenomeBuildingKey, GenomeBuildingValues>;
+}
+
+export interface GenomeMutationRecord {
+  id: string;
+  ts: string;
+  target: string;
+  field: string;
+  from: number;
+  to: number;
+  reason: string;
+  status: 'applied' | 'rejected' | 'skipped';
+  rejectReason?: string;
+  providerUsed: string;
+  modelUsed: string;
+  latencyMs: number;
+}
+
+export interface GenomeSnapshot {
+  state: GenomeState;
+  history: GenomeMutationRecord[];
+  config: {
+    llmConfigured: boolean;
+    cooldownRemainingMs: number;
+    stateFile: string;
+  };
+}
+
+export interface GenomeProposalResponse {
+  status: 'applied' | 'rejected' | 'skipped' | 'error' | 'cooldown';
+  record: GenomeMutationRecord | null;
+  state: GenomeState;
+  history: GenomeMutationRecord[];
+  fileWritten?: boolean;
+  error?: string;
+  retryAfterSeconds?: number;
+}

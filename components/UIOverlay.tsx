@@ -5,6 +5,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   BuildingType,
+  BuildingConfig,
   CityStats,
   AIGoal,
   NewsItem,
@@ -12,8 +13,8 @@ import {
   LlmProviderMode,
   LlmProvenance,
   LlmStatusSnapshot,
+  GenomeSnapshot,
 } from '../types';
-import { BUILDINGS } from '../constants';
 
 interface UIOverlayProps {
   stats: CityStats;
@@ -38,6 +39,13 @@ interface UIOverlayProps {
   lastProvenance: LlmProvenance | null;
   onManualStep: () => void;
   isManualStepping: boolean;
+  buildings: Record<BuildingType, BuildingConfig>;
+  genome: GenomeSnapshot | null;
+  isMutating: boolean;
+  genomeAuto: boolean;
+  onToggleGenomeAuto: (val: boolean) => void;
+  onMutateNow: () => void;
+  onResetGenome: () => void;
 }
 
 
@@ -55,8 +63,8 @@ const ToolButton: React.FC<{
   isSelected: boolean;
   onClick: () => void;
   money: number;
-}> = ({ type, isSelected, onClick, money }) => {
-  const config = BUILDINGS[type];
+  config: BuildingConfig;
+}> = ({ type, isSelected, onClick, money, config }) => {
   const canAfford = money >= config.cost;
   const isBulldoze = type === BuildingType.None;
   
@@ -109,7 +117,14 @@ const UIOverlay: React.FC<UIOverlayProps> = ({
   llmStatus,
   lastProvenance,
   onManualStep,
-  isManualStepping
+  isManualStepping,
+  buildings,
+  genome,
+  isMutating,
+  genomeAuto,
+  onToggleGenomeAuto,
+  onMutateNow,
+  onResetGenome
 }) => {
   const newsRef = useRef<HTMLDivElement>(null);
   const [cooldownLeft, setCooldownLeft] = useState(0);
@@ -285,7 +300,7 @@ const UIOverlay: React.FC<UIOverlayProps> = ({
                     <div className="flex justify-between items-center mt-1 md:mt-2 bg-indigo-950/60 p-1.5 md:p-2 rounded-lg border border-indigo-700/50">
                       <div className="text-[10px] md:text-xs text-gray-300">
                         Goal: <span className="font-mono font-bold text-white">
-                          {currentGoal.targetType === 'building_count' ? BUILDINGS[currentGoal.buildingType!].name : 
+                          {currentGoal.targetType === 'building_count' ? buildings[currentGoal.buildingType!].name : 
                            currentGoal.targetType === 'money' ? '$' : 'Pop.'} {currentGoal.targetValue}
                         </span>
                       </div>
@@ -358,6 +373,91 @@ const UIOverlay: React.FC<UIOverlayProps> = ({
             </div>
           )}
 
+          {/* GENOME LOOP — the game mutating its own rules */}
+          <div className="bg-fuchsia-950/90 text-fuchsia-100 p-2.5 rounded-xl border border-fuchsia-600/60 shadow-xl backdrop-blur-md text-[10px] md:text-xs">
+            <div className="flex items-center justify-between mb-1.5 font-bold uppercase tracking-wider text-fuchsia-300">
+              <span className="flex items-center gap-1.5">
+                <span className={`w-2 h-2 rounded-full ${isMutating ? 'bg-fuchsia-400 animate-ping' : genomeAuto ? 'bg-fuchsia-400 animate-pulse' : 'bg-gray-500'}`}></span>
+                Genome Loop
+              </span>
+              <span className="flex items-center gap-1.5">
+                {genome?.config.llmConfigured ? (
+                  <span className="text-[9px] text-cyan-300 font-mono">LLM BRAIN</span>
+                ) : (
+                  <span className="text-[9px] text-fuchsia-300/80 font-mono">INSTINCT</span>
+                )}
+                <span className="text-[9px] font-mono bg-fuchsia-900/60 px-1.5 py-0.5 rounded border border-fuchsia-700/50">REV {genome?.state.revision ?? 0}</span>
+              </span>
+            </div>
+
+            <div className="font-mono text-[9px] text-fuchsia-200/70 mb-1.5 flex gap-2">
+              <span>TICK {genome?.state.tickRateMs ?? 2000}ms</span>
+              {genome?.history?.[0] && (
+                <span className="truncate">
+                  LAST: {genome.history[0].providerUsed.toUpperCase()} · {genome.history[0].modelUsed.slice(0, 42)}
+                </span>
+              )}
+            </div>
+
+            {/* Mutation history */}
+            <div className="max-h-48 overflow-y-auto space-y-1 pr-1">
+              {(genome?.history ?? []).length === 0 && (
+                <div className="text-fuchsia-300/50 italic">No mutations yet. The genome is pristine.</div>
+              )}
+              {(genome?.history ?? []).slice(0, 8).map((rec) => (
+                <div
+                  key={rec.id}
+                  className={`border-l-2 pl-1.5 py-0.5 leading-tight ${
+                    rec.status === 'applied'
+                      ? 'border-fuchsia-500 text-fuchsia-100'
+                      : rec.status === 'rejected'
+                        ? 'border-amber-500 text-amber-200/80'
+                        : 'border-gray-600 text-gray-400'
+                  }`}
+                >
+                  <span className="font-mono font-bold">
+                    {rec.target === 'TICK_RATE_MS' ? 'TICK_RATE_MS' : `${rec.target}.${rec.field}`}
+                  </span>
+                  <span className="font-mono"> {rec.from} → {rec.to}</span>
+                  {rec.status !== 'applied' && <span className="text-[8px] uppercase ml-1">[{rec.status}]</span>}
+                  <div className="text-[9px] opacity-70 italic truncate">
+                    {rec.status === 'applied' ? rec.reason : rec.rejectReason || rec.reason}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Controls */}
+            <div className="mt-2 flex items-center gap-1.5">
+              <button
+                onClick={() => onToggleGenomeAuto(!genomeAuto)}
+                className={`text-[9px] uppercase tracking-wider font-bold px-2 py-1 rounded border transition-all ${
+                  genomeAuto
+                    ? 'bg-fuchsia-600/50 border-fuchsia-400 text-white'
+                    : 'bg-fuchsia-950/60 border-fuchsia-800 text-fuchsia-400'
+                }`}
+                title="Toggle the autonomous genome loop"
+              >
+                {genomeAuto ? 'AUTO' : 'HOLD'}
+              </button>
+              <button
+                onClick={onMutateNow}
+                disabled={isMutating}
+                className="flex-1 text-[9px] uppercase tracking-wider font-bold px-2 py-1 rounded border border-fuchsia-400/60 bg-fuchsia-700/40 hover:bg-fuchsia-600/60 disabled:opacity-50 text-white transition-all"
+                title="Ask the genome sequencer to propose one rule mutation now"
+              >
+                {isMutating ? 'Sequencing...' : 'Evolve Now'}
+              </button>
+              <button
+                onClick={onResetGenome}
+                className="text-[9px] uppercase tracking-wider font-bold px-2 py-1 rounded border border-gray-600 text-gray-400 hover:text-white hover:border-gray-400 transition-all"
+                title="Reset genome to seed defaults"
+              >
+                Reset
+              </button>
+            </div>
+          </div>
+
           {/* API Quota / Error Banner */}
           {aiEnabled && aiError && (
             <div className="bg-amber-950/95 text-amber-100 p-2.5 rounded-xl border border-amber-500/70 shadow-xl backdrop-blur-md text-[10px] md:text-xs">
@@ -400,6 +500,7 @@ const UIOverlay: React.FC<UIOverlayProps> = ({
               <ToolButton
                 key={type}
                 type={type}
+                config={buildings[type]}
                 isSelected={selectedTool === type}
                 onClick={() => onSelectTool(type)}
                 money={stats.money}

@@ -8,6 +8,7 @@ import fs from "fs";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import { completeWithLlmChain, getLlmStatusSnapshot } from "./server/llmRouter";
+import { getGenomeSnapshot, proposeGenomeMutation, resetGenome } from "./server/genome";
 
 class BoundedMap<K, V> extends Map<K, V> {
   maxEntries: number;
@@ -182,6 +183,38 @@ async function startServer() {
 
   app.get("/api/llm/status", (_req, res) => {
     res.json(getLlmStatusSnapshot());
+  });
+
+  // --- GENOME LOOP: the game reads, mutates and persists its own rules ---
+  app.get("/api/genome", (_req, res) => {
+    res.json(getGenomeSnapshot());
+  });
+
+  app.post("/api/genome/propose", async (req, res): Promise<any> => {
+    try {
+      const stats = req.body?.stats || {};
+      const result = await proposeGenomeMutation({
+        money: Number(stats.money) || 0,
+        population: Number(stats.population) || 0,
+        day: Number(stats.day) || 0,
+        buildingCounts:
+          req.body?.buildingCounts && typeof req.body.buildingCounts === "object" ? req.body.buildingCounts : {},
+        dailyIncome: Number(req.body?.dailyIncome) || 0,
+      });
+      if (result.status === "cooldown") {
+        return res
+          .status(429)
+          .json({ error: result.error, retryAfterSeconds: result.retryAfterSeconds, status: 429 });
+      }
+      return res.json(result);
+    } catch (error: any) {
+      console.error("[Genome] propose error:", error);
+      return res.status(500).json({ error: error?.message || "Genome proposal failed.", status: 500 });
+    }
+  });
+
+  app.post("/api/genome/reset", (_req, res) => {
+    res.json(resetGenome());
   });
 
   app.post("/api/llm/generate", async (req, res): Promise<any> => {
@@ -413,7 +446,7 @@ async function startServer() {
       if (!storedOp) {
         return res.status(404).json({ error: "Video operation not found on server." });
       }
-      const op = await ai.operations.getVideosOperation({ operation: storedOp });
+      const op = await ai.operations.getVideosOperation({ operation: storedOp.op });
       if (op.name) {
         videoOps.set(op.name, { op, ownerKey: getClientKey(req) });
       }

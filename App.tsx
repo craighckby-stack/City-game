@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
 */
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Grid,
   TileData,
@@ -15,6 +15,7 @@ import {
   LlmProviderMode,
   LlmProvenance,
   LlmStatusSnapshot,
+  GenomeSnapshot,
 } from './types';
 import { GRID_SIZE, BUILDINGS, TICK_RATE_MS, INITIAL_MONEY } from './constants';
 import IsoMap from './components/IsoMap';
@@ -30,6 +31,12 @@ import {
   fetchLlmStatus,
   LlmConfigSelection,
 } from './services/geminiService';
+import {
+  fetchGenome,
+  proposeGenomeMutation,
+  resetGenome,
+  applyGenomeOverlay,
+} from './services/genomeService';
 
 // Initialize empty grid with island shape generation for 3D visual interest
 const createInitialGrid = (): Grid => {
@@ -72,6 +79,11 @@ function App() {
   const [llmStatus, setLlmStatus] = useState<LlmStatusSnapshot | null>(null);
   const [lastProvenance, setLastProvenance] = useState<LlmProvenance | null>(null);
   const [isManualStepping, setIsManualStepping] = useState<boolean>(false);
+
+  // --- Genome Loop State (the game mutating its own rules) ---
+  const [genome, setGenome] = useState<GenomeSnapshot | null>(null);
+  const [genomeAuto, setGenomeAuto] = useState(true);
+  const [isMutating, setIsMutating] = useState(false);
   
   // Refs for accessing state inside intervals without dependencies
   const gridRef = useRef(grid);
@@ -89,6 +101,9 @@ function App() {
   const lastPlanFetchRef = useRef(0);
   const actionQueueRef = useRef<AutonomousAction[]>([]);
   const gameStartTimeRef = useRef(0);
+  const genomeAutoRef = useRef(genomeAuto);
+  const isMutatingRef = useRef(false);
+  const liveBuildingsRef = useRef(BUILDINGS);
 
   // Sync refs
   useEffect(() => { gridRef.current = grid; }, [grid]);
@@ -99,6 +114,24 @@ function App() {
   useEffect(() => {
     llmConfigRef.current = { provider: providerMode, nvidiaModel, geminiModel };
   }, [providerMode, nvidiaModel, geminiModel]);
+  useEffect(() => { genomeAutoRef.current = genomeAuto; }, [genomeAuto]);
+
+  // --- Live genome overlay: server-authoritative rule values merged onto the seed table ---
+  const liveBuildings = useMemo(() => applyGenomeOverlay(BUILDINGS, genome?.state ?? null), [genome]);
+  const tickMs = genome?.state.tickRateMs ?? TICK_RATE_MS;
+  useEffect(() => { liveBuildingsRef.current = liveBuildings; }, [liveBuildings]);
+
+  // Poll the genome sequencer so rule changes stream into the running game.
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      const snap = await fetchGenome();
+      if (!cancelled && snap) setGenome(snap);
+    };
+    poll();
+    const t = setInterval(poll, 5000);
+    return () => { cancelled = true; clearInterval(t); };
+  }, []);
 
   const refreshLlmStatus = useCallback(async () => {
     const status = await fetchLlmStatus();
@@ -235,7 +268,7 @@ function App() {
 
       gridRef.current.flat().forEach(tile => {
         if (tile.buildingType !== BuildingType.None) {
-          const config = BUILDINGS[tile.buildingType];
+          const config = liveBuildingsRef.current[tile.buildingType];
           dailyIncome += config.incomeGen;
           dailyPopGrowth += config.popGen;
           buildingCounts[tile.buildingType] = (buildingCounts[tile.buildingType] || 0) + 1;
@@ -279,10 +312,10 @@ function App() {
       // 4. Trigger news
       fetchNews();
 
-    }, TICK_RATE_MS);
+    }, tickMs);
 
     return () => clearInterval(intervalId);
-  }, [fetchNews, gameStarted]);
+  }, [fetchNews, gameStarted, tickMs]);
 
 
   // --- Interaction Logic ---
@@ -297,7 +330,7 @@ function App() {
     if (x < 0 || x >= GRID_SIZE || y < 0 || y >= GRID_SIZE) return;
 
     const currentTile = currentGrid[y][x];
-    const buildingConfig = BUILDINGS[tool];
+    const buildingConfig = liveBuildingsRef.current[tool];
 
     // Bulldoze logic
     if (tool === BuildingType.None) {
@@ -361,7 +394,7 @@ function App() {
       const y = decision.y;
       const bType = decision.buildingType;
       if (x >= 0 && x < GRID_SIZE && y >= 0 && y < GRID_SIZE) {
-        const config = BUILDINGS[bType];
+        const config = liveBuildingsRef.current[bType];
         if (config && currentGrid[y][x].buildingType === BuildingType.None && currentStats.money >= config.cost) {
           setStats(prev => ({ ...prev, money: prev.money - config.cost }));
           const newGrid = currentGrid.map(row => [...row]);
@@ -499,6 +532,77 @@ function App() {
     return () => clearInterval(timer);
   }, [gameStarted, autonomousMode, runAutonomousStep]);
 
+  // --- Genome Loop: propose -> gate -> apply -> persist -> observe ---
+  const runGenomeProposal = useCallback(async () => {
+    if (isMutatingRef.current) return;
+    isMutatingRef.current = true;
+    setIsMutating(true);
+    try {
+      const counts: Record<string, number> = {};
+      let dailyIncome = 0;
+      gridRef.current.flat().forEach(tile => {
+        if (tile.buildingType !== BuildingType.None) {
+          counts[tile.buildingType] = (counts[tile.buildingType] || 0) + 1;
+          dailyIncome += liveBuildingsRef.current[tile.buildingType].incomeGen;
+        }
+      });
+
+      const res = await proposeGenomeMutation({ stats: statsRef.current, buildingCounts: counts, dailyIncome });
+      if (res && res.state) {
+        setGenome(prev => (prev ? { ...prev, state: res.state, history: res.history } : prev));
+        if (res.status === 'applied' && res.record) {
+          addNewsItem({
+            id: Date.now().toString() + Math.random(),
+            text: `GENOME SHIFT rev${res.state.revision}: ${res.record.target}.${res.record.field} ${res.record.from} -> ${res.record.to}. ${res.record.reason}`,
+            type: 'neutral',
+          });
+        } else if (res.status === 'rejected' && res.record) {
+          addNewsItem({
+            id: Date.now().toString() + Math.random(),
+            text: `Genome gate rejected ${res.record.target}.${res.record.field}: ${res.record.rejectReason || 'out of bounds'}`,
+            type: 'neutral',
+          });
+        }
+      }
+    } finally {
+      isMutatingRef.current = false;
+      setIsMutating(false);
+    }
+  }, [addNewsItem]);
+
+  const handleMutateNow = useCallback(() => {
+    runGenomeProposal();
+  }, [runGenomeProposal]);
+
+  const handleResetGenome = useCallback(async () => {
+    const snap = await resetGenome();
+    if (snap) {
+      setGenome(snap);
+      addNewsItem({ id: Date.now().toString() + Math.random(), text: 'Genome reset to seed defaults. The loop starts over.', type: 'neutral' });
+    }
+  }, [addNewsItem]);
+
+  // Genome auto-loop: periodically the city mutates its own rules.
+  useEffect(() => {
+    if (!gameStarted || !genomeAuto) return;
+    const maybePropose = () => {
+      if (aiEnabledRef.current && statsRef.current.day >= 2) {
+        runGenomeProposal();
+      }
+    };
+    let timerId: ReturnType<typeof setTimeout> = setTimeout(() => {
+      maybePropose();
+      const schedule = () => {
+        timerId = setTimeout(() => {
+          maybePropose();
+          schedule();
+        }, 60000 + Math.floor(Math.random() * 20000));
+      };
+      schedule();
+    }, 20000);
+    return () => clearTimeout(timerId);
+  }, [gameStarted, genomeAuto, runGenomeProposal]);
+
   const handleStart = (enabled: boolean, auto: boolean, provider: LlmProviderMode) => {
     gameStartTimeRef.current = Date.now();
     lastNewsFetchRef.current = Date.now() - 20000;
@@ -550,6 +654,13 @@ function App() {
           lastProvenance={lastProvenance}
           onManualStep={handleManualStep}
           isManualStepping={isManualStepping}
+          buildings={liveBuildings}
+          genome={genome}
+          isMutating={isMutating}
+          genomeAuto={genomeAuto}
+          onToggleGenomeAuto={setGenomeAuto}
+          onMutateNow={handleMutateNow}
+          onResetGenome={handleResetGenome}
         />
       )}
 
