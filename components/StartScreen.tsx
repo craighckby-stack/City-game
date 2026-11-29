@@ -15,18 +15,23 @@ const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
   const [provider, setProvider] = useState<LlmProviderMode>('auto');
 
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center z-50 text-white font-sans p-6 bg-black/30 backdrop-blur-sm transition-all duration-1000">
-      <div className="max-w-md w-full bg-slate-900/90 p-8 rounded-2xl border border-slate-700 shadow-2xl backdrop-blur-xl relative overflow-hidden animate-fade-in">
+    <div className="absolute inset-0 flex flex-col items-center justify-center z-50 text-white font-sans p-4 sm:p-6 bg-black/35 transition-all duration-1000">
+      <div className="max-w-md w-full max-h-[92vh] overflow-y-auto bg-slate-900/95 p-6 sm:p-8 rounded-2xl border border-slate-700 shadow-2xl relative animate-fade-in">
         {/* Decorative background glow */}
         <div className="absolute -top-24 -right-24 w-48 h-48 bg-cyan-500/20 rounded-full blur-3xl pointer-events-none"></div>
         <div className="absolute -bottom-24 -left-24 w-48 h-48 bg-indigo-500/20 rounded-full blur-3xl pointer-events-none"></div>
         
         <div className="relative z-10">
-            <h1 className="text-5xl font-black mb-2 bg-gradient-to-br from-white via-cyan-200 to-blue-400 bg-clip-text text-transparent tracking-tight">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 mb-2 rounded-full bg-amber-500/15 border border-amber-400/40 text-[10px] font-mono font-bold uppercase tracking-widest text-amber-300">
+              <span>AetherForge Ω</span>
+              <span>·</span>
+              <span>Agent #0 Origin</span>
+            </div>
+            <h1 className="text-4xl sm:text-5xl font-black mb-2 bg-gradient-to-br from-white via-cyan-200 to-blue-400 bg-clip-text text-transparent tracking-tight">
             SkyMetropolis
             </h1>
-            <p className="text-slate-400 mb-6 text-sm font-medium uppercase tracking-widest">
-            Living 3D World · Stone Age to Present Day
+            <p className="text-slate-400 mb-6 text-xs font-medium uppercase tracking-widest leading-relaxed">
+            4 Founders · Create Babes · Spawn New Worlds · Stone Age to Now
             </p>
 
             <div className="space-y-3 mb-6">
@@ -34,11 +39,11 @@ const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
                 <label className="flex items-center justify-between cursor-pointer group">
                     <div className="flex flex-col gap-0.5">
                     <span className="font-bold text-sm text-slate-200 group-hover:text-white transition-colors flex items-center gap-2">
-                        Humane Era Advisor
+                        Humane Era &amp; Aether Advisor
                         {aiEnabled && <span className="flex h-2 w-2 rounded-full bg-cyan-400"></span>}
                     </span>
                     <span className="text-[11px] text-slate-400">
-                        Guides humanity from Stone Age hearths to Present Day
+                        4 Founders rebuild humanity through babes &amp; orbiting child worlds
                     </span>
                     </div>
                     

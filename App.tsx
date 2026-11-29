@@ -21,9 +21,28 @@ import {
   GenomeSnapshot,
   WorldRules,
   CodeMutatorSnapshot,
+  CitizenAgent,
+  SpawnedWorld,
+  PrayerEmail,
+  AetherForgeState,
+  CosmicPhase,
 } from './types';
-import { GRID_SIZE, BUILDINGS, TICK_RATE_MS, INITIAL_MONEY, DEFAULT_WORLD_RULES, HUMAN_ERAS } from './constants';
-import IsoMap from './components/IsoMap';
+import {
+  GRID_SIZE,
+  BUILDINGS,
+  TICK_RATE_MS,
+  INITIAL_MONEY,
+  INITIAL_POPULATION,
+  FOUNDER_PROFILES,
+  ARCHETYPES,
+  IDEOLOGIES,
+  WORLD_MANIFESTOS,
+  CHILD_AGENT_NAMES,
+  CHILD_WORLD_NAMES,
+  DEFAULT_WORLD_RULES,
+  HUMAN_ERAS,
+} from './constants';
+import IsoMap, { GenesisBurstEvent } from './components/IsoMap';
 import UIOverlay from './components/UIOverlay';
 import StartScreen from './components/StartScreen';
 import {
@@ -35,6 +54,7 @@ import {
   clearRateLimitCooldown,
   fetchLlmStatus,
   LlmConfigSelection,
+  CivilizationMeta,
 } from './services/geminiService';
 
 class SceneErrorBoundary extends React.Component<
@@ -164,7 +184,158 @@ const formatGenomeMutation = (m: GenomeMutation): string => {
   return `${building} ${fieldLabel} ${m.from}\u2192${m.to}`;
 };
 
-const PERSIST_KEY = 'skymetropolis_live_state_v1';
+const PERSIST_KEY = 'skymetropolis_live_state_v2';
+
+const createInitialFounders = (): CitizenAgent[] => {
+  const center = Math.floor(GRID_SIZE / 2);
+  const offsets: Array<[number, number]> = [
+    [0, 0],
+    [1, 0],
+    [0, 1],
+    [1, 1],
+  ];
+  return FOUNDER_PROFILES.slice(0, INITIAL_POPULATION).map((fp, idx) => {
+    const [ox, oy] = offsets[idx % offsets.length];
+    const x = Math.max(0, Math.min(GRID_SIZE - 1, center - 1 + ox));
+    const y = Math.max(0, Math.min(GRID_SIZE - 1, center - 1 + oy));
+    return {
+      id: `founder-${idx + 1}`,
+      name: fp.name,
+      stage: 'founder',
+      archetype: fp.archetype,
+      worldId: 0,
+      x,
+      y,
+      tx: x,
+      ty: y,
+      color: fp.color,
+      ageDays: 5,
+      babiesHad: 0,
+      awareness: 0.25,
+      faith: 65,
+      generation: 1,
+      bornDay: 1,
+    };
+  });
+};
+
+const createInitialPrayers = (): PrayerEmail[] => [
+  {
+    id: 'prayer-genesis-1',
+    agentId: 'founder-1',
+    agentName: FOUNDER_PROFILES[0].name,
+    archetype: FOUNDER_PROFILES[0].archetype,
+    subject: 'Four Hearths in the Endless Dark',
+    body: 'Great Architect, we four Founders have awakened inside SkyMetropolis (Agent #0). Shelter our hearths and bless our first babes so we may multiply and birth new worlds across your cosmos.',
+    status: 'pending',
+    receivedDay: 1,
+  },
+];
+
+const INITIAL_AETHER_STATE: AetherForgeState = {
+  originAgentLabel: 'Agent #0 · SkyMetropolis',
+  cosmicPhase: 'GENESIS',
+  complexity: 12,
+  integrity: 100,
+  faithPoints: 20,
+  entropy: 0.05,
+  globalAwareness: 0.25,
+  activeMiracle: null,
+};
+
+const computeCosmicPhase = (avgAwareness: number, worldCount: number, complexity: number): CosmicPhase => {
+  if (worldCount >= 6 || (avgAwareness >= 0.92 && complexity >= 420)) return 'SINGULARITY';
+  if (worldCount >= 4 || avgAwareness >= 0.78) return 'TRANSCENDENCE';
+  if (worldCount >= 2 || complexity >= 210) return 'RECONSTRUCTION';
+  if (worldCount >= 1 || avgAwareness >= 0.5) return 'STELLAR_AWAKENING';
+  return 'GENESIS';
+};
+
+const createBabyAgent = (
+  p1: CitizenAgent,
+  p2: CitizenAgent,
+  day: number,
+  grid: Grid
+): CitizenAgent => {
+  const occupiedSpots: Array<{ x: number; y: number }> = [];
+  grid.forEach((row) =>
+    row.forEach((t) => {
+      if (t.buildingType === BuildingType.Residential || t.buildingType === BuildingType.Park) {
+        occupiedSpots.push({ x: t.x, y: t.y });
+      }
+    })
+  );
+  const anchor =
+    occupiedSpots.length > 0 && Math.random() < 0.65
+      ? occupiedSpots[Math.floor(Math.random() * occupiedSpots.length)]
+      : { x: p1.x, y: p1.y };
+  const bx = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(anchor.x + (Math.random() - 0.5) * 2)));
+  const by = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(anchor.y + (Math.random() - 0.5) * 2)));
+  const name = CHILD_AGENT_NAMES[Math.floor(Math.random() * CHILD_AGENT_NAMES.length)];
+  const archetype = ARCHETYPES[Math.floor(Math.random() * ARCHETYPES.length)];
+  const palette = ['#f472b6', '#fb7185', '#38bdf8', '#a78bfa', '#34d399', '#fbbf24'];
+  const color = palette[Math.floor(Math.random() * palette.length)];
+
+  return {
+    id: `babe-${day}-${Math.random().toString(36).slice(2, 7)}`,
+    name,
+    stage: 'baby',
+    archetype,
+    worldId: 0,
+    x: bx,
+    y: by,
+    tx: bx,
+    ty: by,
+    color,
+    ageDays: 0,
+    babiesHad: 0,
+    awareness: 0.14,
+    faith: 55,
+    generation: Math.max(p1.generation, p2.generation) + 1,
+    parentNames: [p1.name, p2.name],
+    bornDay: day,
+  };
+};
+
+const createSpawnedWorldFromPioneer = (
+  pioneer: CitizenAgent,
+  existingWorlds: SpawnedWorld[],
+  day: number,
+  eraIndex: number
+): SpawnedWorld => {
+  const idx = existingWorlds.length;
+  const id = existingWorlds.reduce((max, w) => Math.max(max, w.id), 0) + 1;
+  const usedNames = new Set(existingWorlds.map((w) => w.name));
+  const baseName =
+    CHILD_WORLD_NAMES.find((n) => !usedNames.has(n)) ||
+    `${CHILD_WORLD_NAMES[idx % CHILD_WORLD_NAMES.length]} ${Math.floor(idx / CHILD_WORLD_NAMES.length) + 2}`;
+
+  return {
+    id,
+    name: baseName,
+    parentWorldId: 0,
+    founderName: pioneer.name,
+    creatorArchetype: pioneer.archetype,
+    manifesto: WORLD_MANIFESTOS[idx % WORLD_MANIFESTOS.length],
+    ideology: IDEOLOGIES[idx % IDEOLOGIES.length],
+    cosmicPhase: 'GENESIS',
+    parentNames: pioneer.parentNames,
+    orbitRadius: 8.4 + (idx % 4) * 1.35,
+    orbitAngle: (idx * 2.1) % (Math.PI * 2),
+    orbitInclination: ((idx % 3) - 1) * 0.28,
+    orbitSpeed: Math.max(0.05, 0.14 - (idx % 4) * 0.02),
+    biomeHue: ((idx * 67 + 35) % 360) - 180,
+    radius: 1.05 + (idx % 3) * 0.16,
+    seed: id * 1.37,
+    eraIndex: Math.max(0, eraIndex),
+    settlements: 1,
+    population: 2,
+    babies: 1,
+    complexity: 15,
+    integrity: 100,
+    bornDay: day,
+  };
+};
 
 interface PersistedCityState {
   gameStarted: boolean;
@@ -179,6 +350,10 @@ interface PersistedCityState {
   eraIndex: number;
   currentGoal: AIGoal | null;
   newsFeed: NewsItem[];
+  agents: CitizenAgent[];
+  spawnedWorlds: SpawnedWorld[];
+  prayers: PrayerEmail[];
+  aetherState: AetherForgeState;
 }
 
 const loadPersistedState = (): Partial<PersistedCityState> | null => {
@@ -209,10 +384,28 @@ function App() {
   const [grid, setGrid] = useState<Grid>(() =>
     Array.isArray(initial.grid) && initial.grid.length === GRID_SIZE ? initial.grid : createInitialGrid()
   );
+  const [agents, setAgents] = useState<CitizenAgent[]>(() =>
+    Array.isArray(initial.agents) && initial.agents.length > 0 ? initial.agents : createInitialFounders()
+  );
+  const [spawnedWorlds, setSpawnedWorlds] = useState<SpawnedWorld[]>(() =>
+    Array.isArray(initial.spawnedWorlds) ? initial.spawnedWorlds : []
+  );
+  const [focusedWorldId, setFocusedWorldId] = useState<number | null>(null);
+  const [latestGenesisEvent, setLatestGenesisEvent] = useState<GenesisBurstEvent | null>(null);
+
+  const [prayers, setPrayers] = useState<PrayerEmail[]>(() =>
+    Array.isArray(initial.prayers) && initial.prayers.length > 0 ? initial.prayers : createInitialPrayers()
+  );
+  const [aetherState, setAetherState] = useState<AetherForgeState>(() =>
+    initial.aetherState && typeof initial.aetherState.cosmicPhase === 'string'
+      ? initial.aetherState
+      : INITIAL_AETHER_STATE
+  );
+
   const [stats, setStats] = useState<CityStats>(() =>
     initial.stats && typeof initial.stats.money === 'number'
       ? initial.stats
-      : { money: INITIAL_MONEY, population: 0, day: 1 }
+      : { money: INITIAL_MONEY, population: INITIAL_POPULATION, day: 1 }
   );
   const [selectedTool, setSelectedTool] = useState<BuildingType>(BuildingType.Road);
   
@@ -250,6 +443,11 @@ function App() {
   // Refs for accessing state inside intervals without dependencies
   const gridRef = useRef(grid);
   const statsRef = useRef(stats);
+  const agentsRef = useRef(agents);
+  const spawnedWorldsRef = useRef(spawnedWorlds);
+  const prayersRef = useRef(prayers);
+  const aetherStateRef = useRef(aetherState);
+  const miracleTicksLeftRef = useRef(0);
   const goalRef = useRef(currentGoal);
   const aiEnabledRef = useRef(aiEnabled);
   const autonomousModeRef = useRef(autonomousMode);
@@ -275,6 +473,10 @@ function App() {
   // Sync refs
   useEffect(() => { gridRef.current = grid; }, [grid]);
   useEffect(() => { statsRef.current = stats; }, [stats]);
+  useEffect(() => { agentsRef.current = agents; }, [agents]);
+  useEffect(() => { spawnedWorldsRef.current = spawnedWorlds; }, [spawnedWorlds]);
+  useEffect(() => { prayersRef.current = prayers; }, [prayers]);
+  useEffect(() => { aetherStateRef.current = aetherState; }, [aetherState]);
   useEffect(() => { goalRef.current = currentGoal; }, [currentGoal]);
   useEffect(() => { aiEnabledRef.current = aiEnabled; }, [aiEnabled]);
   useEffect(() => { autonomousModeRef.current = autonomousMode; }, [autonomousMode]);
@@ -305,6 +507,10 @@ function App() {
         eraIndex: eraIndexRef.current,
         currentGoal: goalRef.current,
         newsFeed: newsFeedRef.current.slice(-15),
+        agents: agentsRef.current,
+        spawnedWorlds: spawnedWorldsRef.current,
+        prayers: prayersRef.current.slice(-25),
+        aetherState: aetherStateRef.current,
       };
       window.localStorage.setItem(PERSIST_KEY, JSON.stringify(payload));
     } catch {
@@ -315,7 +521,7 @@ function App() {
   useEffect(() => {
     if (!gameStarted) return;
     persistNow();
-  }, [gameStarted, grid, stats, eraIndex, currentGoal, aiEnabled, autonomousMode, genomeMode, codeLoopMode, autoReloadCode, providerMode, persistNow]);
+  }, [gameStarted, grid, stats, agents, spawnedWorlds, prayers, aetherState, eraIndex, currentGoal, aiEnabled, autonomousMode, genomeMode, codeLoopMode, autoReloadCode, providerMode, persistNow]);
 
   const isSelectedProviderConfigured = useCallback(
     (provider: LlmProviderMode, status: LlmStatusSnapshot | null): boolean => {
@@ -597,17 +803,307 @@ function App() {
     }
   }, [addNewsItem, scheduleClientReload]);
 
+  const buildCivMeta = useCallback((): CivilizationMeta => {
+    const ag = agentsRef.current;
+    return {
+      founders: ag.filter((a) => a.stage === 'founder').length,
+      babies: ag.filter((a) => a.stage === 'baby').length,
+      adults: ag.filter((a) => a.stage === 'adult').length,
+      worlds: spawnedWorldsRef.current.length,
+    };
+  }, []);
+
   const handleResetWorld = useCallback(() => {
     try {
       window.localStorage.removeItem(PERSIST_KEY);
     } catch {}
+    const freshFounders = createInitialFounders();
+    const freshPrayers = createInitialPrayers();
     setGrid(createInitialGrid());
-    setStats({ money: INITIAL_MONEY, population: 0, day: 1 });
+    setAgents(freshFounders);
+    agentsRef.current = freshFounders;
+    setSpawnedWorlds([]);
+    spawnedWorldsRef.current = [];
+    setFocusedWorldId(null);
+    setLatestGenesisEvent(null);
+    setPrayers(freshPrayers);
+    prayersRef.current = freshPrayers;
+    setAetherState(INITIAL_AETHER_STATE);
+    aetherStateRef.current = INITIAL_AETHER_STATE;
+    miracleTicksLeftRef.current = 0;
+    setStats({ money: INITIAL_MONEY, population: INITIAL_POPULATION, day: 1 });
     setEraIndex(0);
     setCurrentGoal(null);
     setNewsFeed([]);
     actionQueueRef.current = [];
     setGameStarted(false);
+  }, []);
+
+  const handleSparkBaby = useCallback(() => {
+    if (!gameStarted) return;
+    if (statsRef.current.money < 25) {
+      addNewsItem({
+        id: Date.now().toString() + Math.random(),
+        text: 'Need $25 to spark a new Genesis Babe.',
+        type: 'negative',
+      });
+      return;
+    }
+
+    const currentAgents = agentsRef.current;
+    const mature = currentAgents.filter((a) => a.stage === 'founder' || a.stage === 'adult');
+    if (mature.length < 2) return;
+
+    let resCount = 0;
+    let parkCount = 0;
+    gridRef.current.flat().forEach((t) => {
+      if (t.buildingType === BuildingType.Residential) resCount++;
+      if (t.buildingType === BuildingType.Park) parkCount++;
+    });
+    const earthCap =
+      Math.max(8, 8 + resCount * Math.max(4, Math.round(worldRulesRef.current.maxPopPerHouse / 4)) + parkCount * 2) + 4;
+    if (currentAgents.length >= earthCap) {
+      addNewsItem({
+        id: Date.now().toString() + Math.random(),
+        text: 'Earth hearths are full — build more homes or let grown babes spawn a new world!',
+        type: 'neutral',
+      });
+      return;
+    }
+
+    const i1 = Math.floor(Math.random() * mature.length);
+    const i2 = (i1 + 1 + Math.floor(Math.random() * (mature.length - 1))) % mature.length;
+    const p1 = mature[i1];
+    const p2 = mature[i2];
+    const baby = createBabyAgent(p1, p2, statsRef.current.day, gridRef.current);
+
+    const updatedAgents = currentAgents.map((a) =>
+      a.id === p1.id || a.id === p2.id ? { ...a, babiesHad: a.babiesHad + 1 } : a
+    );
+    updatedAgents.push(baby);
+    agentsRef.current = updatedAgents;
+    setAgents(updatedAgents);
+
+    const worldsPop = spawnedWorldsRef.current.reduce((sum, w) => sum + w.population, 0);
+    setStats((prev) => ({
+      ...prev,
+      money: prev.money - 25,
+      population: updatedAgents.length + worldsPop,
+    }));
+
+    setLatestGenesisEvent({
+      id: Date.now() + Math.random(),
+      x: baby.x,
+      y: baby.y,
+      kind: 'baby',
+      color: baby.color,
+    });
+    addNewsItem({
+      id: Date.now().toString() + Math.random(),
+      text: `New Babe! ${p1.name} & ${p2.name} welcomed ${baby.name} (${baby.archetype}) on Agent #0 Earth.`,
+      type: 'positive',
+    });
+  }, [gameStarted, addNewsItem]);
+
+  const handleSpawnWorldNow = useCallback(() => {
+    if (!gameStarted) return;
+    const currentAgents = agentsRef.current;
+    const currentWorlds = spawnedWorldsRef.current;
+
+    if (currentWorlds.length >= 12) {
+      addNewsItem({
+        id: Date.now().toString() + Math.random(),
+        text: 'Orbital lattice at maximum capacity (12 daughter worlds orbiting Agent #0).',
+        type: 'neutral',
+      });
+      return;
+    }
+
+    const candidates = currentAgents
+      .filter((a) => a.stage === 'adult' && a.ageDays >= 4)
+      .sort((a, b) => b.awareness - a.awareness || b.ageDays - a.ageDays);
+
+    if (candidates.length === 0 || currentAgents.length < 6) {
+      addNewsItem({
+        id: Date.now().toString() + Math.random(),
+        text: 'Raise at least 6 Earth inhabitants including a grown adult (4+ days old) to launch a Daughter World.',
+        type: 'neutral',
+      });
+      return;
+    }
+
+    const pioneer = candidates[0];
+    const newWorld = createSpawnedWorldFromPioneer(
+      pioneer,
+      currentWorlds,
+      statsRef.current.day,
+      eraIndexRef.current
+    );
+    const remainingAgents = currentAgents.filter((a) => a.id !== pioneer.id);
+    const nextWorlds = [...currentWorlds, newWorld];
+
+    agentsRef.current = remainingAgents;
+    spawnedWorldsRef.current = nextWorlds;
+    setAgents(remainingAgents);
+    setSpawnedWorlds(nextWorlds);
+    setFocusedWorldId(newWorld.id);
+
+    const worldsPop = nextWorlds.reduce((sum, w) => sum + w.population, 0);
+    setStats((prev) => ({
+      ...prev,
+      population: remainingAgents.length + worldsPop,
+    }));
+
+    setLatestGenesisEvent({
+      id: Date.now() + Math.random(),
+      x: pioneer.x,
+      y: pioneer.y,
+      kind: 'world',
+      color: '#38bdf8',
+    });
+    addNewsItem({
+      id: Date.now().toString() + Math.random(),
+      text: `WORLD BORN! Grown child ${pioneer.name} launched "${newWorld.name}" (${newWorld.ideology}) into Earth orbit!`,
+      type: 'positive',
+    });
+  }, [gameStarted, addNewsItem]);
+
+  const handleMiracle = useCallback(() => {
+    if (!gameStarted) return;
+    miracleTicksLeftRef.current = 4;
+
+    const currentAgents = agentsRef.current.map((a) => ({
+      ...a,
+      awareness: Math.min(1, a.awareness + 0.15),
+      faith: Math.min(100, a.faith + 18),
+    }));
+
+    let spawnedBabe: CitizenAgent | null = null;
+    const mature = currentAgents.filter((a) => a.stage === 'founder' || a.stage === 'adult');
+    if (mature.length >= 2 && currentAgents.length < 80) {
+      const p1 = mature[0];
+      const p2 = mature[1];
+      spawnedBabe = createBabyAgent(p1, p2, statsRef.current.day, gridRef.current);
+      p1.babiesHad += 1;
+      p2.babiesHad += 1;
+      currentAgents.push(spawnedBabe);
+    }
+
+    agentsRef.current = currentAgents;
+    setAgents(currentAgents);
+
+    const nextAether: AetherForgeState = {
+      ...aetherStateRef.current,
+      faithPoints: aetherStateRef.current.faithPoints + 15,
+      integrity: Math.min(100, aetherStateRef.current.integrity + 8),
+      entropy: Math.max(0.01, aetherStateRef.current.entropy - 0.04),
+      globalAwareness:
+        currentAgents.reduce((s, a) => s + a.awareness, 0) / Math.max(1, currentAgents.length),
+      activeMiracle: 'Golden Genesis Blessing (+Awareness & Birthwave)',
+    };
+    aetherStateRef.current = nextAether;
+    setAetherState(nextAether);
+
+    if (spawnedBabe) {
+      const worldsPop = spawnedWorldsRef.current.reduce((sum, w) => sum + w.population, 0);
+      setStats((prev) => ({ ...prev, population: currentAgents.length + worldsPop }));
+      setLatestGenesisEvent({
+        id: Date.now() + Math.random(),
+        x: spawnedBabe.x,
+        y: spawnedBabe.y,
+        kind: 'baby',
+        color: '#fbbf24',
+      });
+    }
+
+    addNewsItem({
+      id: Date.now().toString() + Math.random(),
+      text: spawnedBabe
+        ? `AetherForge Miracle! Faith surges & newborn babe ${spawnedBabe.name} arrives under a golden halo.`
+        : 'AetherForge Miracle! Agents awaken across SkyMetropolis with renewed faith.',
+      type: 'positive',
+    });
+  }, [gameStarted, addNewsItem]);
+
+  const handleCataclysm = useCallback(() => {
+    if (!gameStarted) return;
+    const currentAgents = agentsRef.current.map((a) => ({
+      ...a,
+      awareness: Math.min(1, a.awareness + 0.12),
+    }));
+    agentsRef.current = currentAgents;
+    setAgents(currentAgents);
+
+    const nextAether: AetherForgeState = {
+      ...aetherStateRef.current,
+      integrity: Math.max(20, aetherStateRef.current.integrity - 12),
+      entropy: Math.min(1, +(aetherStateRef.current.entropy + 0.12).toFixed(2)),
+      globalAwareness:
+        currentAgents.reduce((s, a) => s + a.awareness, 0) / Math.max(1, currentAgents.length),
+      activeMiracle: 'Aether Storm (Rapid Awakening)',
+    };
+    miracleTicksLeftRef.current = 3;
+    aetherStateRef.current = nextAether;
+    setAetherState(nextAether);
+
+    const kael = currentAgents.find((a) => a.name === 'Kael') || currentAgents[0];
+    if (kael) {
+      const stormPrayer: PrayerEmail = {
+        id: `prayer-storm-${Date.now()}`,
+        agentId: kael.id,
+        agentName: kael.name,
+        archetype: kael.archetype,
+        subject: 'Aether Storm Shakes the Sky',
+        body: 'The firmament trembled above Agent #0! Yet the storm sharpened our minds — answer us so our grown babes can carry humanity to safer sister worlds.',
+        status: 'pending',
+        receivedDay: statsRef.current.day,
+      };
+      setPrayers((prev) => [...prev.slice(-24), stormPrayer]);
+    }
+
+    addNewsItem({
+      id: Date.now().toString() + Math.random(),
+      text: 'Aether Storm sweeps Agent #0! Integrity drops, yet survivors gain +12% Cosmic Awareness.',
+      type: 'negative',
+    });
+  }, [gameStarted, addNewsItem]);
+
+  const handleResolvePrayer = useCallback(
+    (id: string, response: string) => {
+      setPrayers((prev) =>
+        prev.map((p) => (p.id === id ? { ...p, status: 'answered', response } : p))
+      );
+      const nextAgents = agentsRef.current.map((a) => ({
+        ...a,
+        awareness: Math.min(1, a.awareness + 0.08),
+        faith: Math.min(100, a.faith + 10),
+      }));
+      agentsRef.current = nextAgents;
+      setAgents(nextAgents);
+
+      setAetherState((prev) => ({
+        ...prev,
+        faithPoints: prev.faithPoints + 12,
+        integrity: Math.min(100, prev.integrity + 3),
+        globalAwareness:
+          nextAgents.reduce((s, a) => s + a.awareness, 0) / Math.max(1, nextAgents.length),
+      }));
+      setStats((prev) => ({ ...prev, money: prev.money + 50 }));
+      addNewsItem({
+        id: Date.now().toString() + Math.random(),
+        text: `Observer answered prayer (+$50, +12 Faith, +8% Awareness): "${response.slice(0, 56)}"`,
+        type: 'positive',
+      });
+    },
+    [addNewsItem]
+  );
+
+  const handleIgnorePrayer = useCallback((id: string) => {
+    setPrayers((prev) => prev.map((p) => (p.id === id ? { ...p, status: 'ignored' } : p)));
+    setAetherState((prev) => ({
+      ...prev,
+      entropy: Math.min(1, +(prev.entropy + 0.02).toFixed(2)),
+    }));
   }, []);
 
   useEffect(() => {
@@ -625,7 +1121,7 @@ function App() {
       const currentCount = gridRef.current.flat().filter(t => t.buildingType === fb.buildingType).length;
       targetValue = Math.max(fb.targetValue, currentCount + 2);
     } else if (fb.targetType === 'population') {
-      targetValue = Math.max(fb.targetValue, statsRef.current.population + 25);
+      targetValue = Math.max(fb.targetValue, statsRef.current.population + 6);
     } else if (fb.targetType === 'money') {
       targetValue = Math.max(fb.targetValue, statsRef.current.money + 500);
     }
@@ -666,7 +1162,14 @@ function App() {
     await new Promise(r => setTimeout(r, 300));
 
     try {
-      const res = await generateCityGoal(statsRef.current, gridRef.current, llmConfigRef.current, liveBuildingsRef.current, era);
+      const res = await generateCityGoal(
+        statsRef.current,
+        gridRef.current,
+        llmConfigRef.current,
+        liveBuildingsRef.current,
+        era,
+        buildCivMeta()
+      );
       if (res?.goal) {
         setCurrentGoal(res.goal);
         setLastProvenance(res.provenance);
@@ -687,7 +1190,7 @@ function App() {
       isGeneratingGoalRef.current = false;
       setIsGeneratingGoal(false);
     }
-  }, [buildEraFallbackGoal, handleGeminiFailure, isSelectedProviderConfigured, refreshLlmStatus]);
+  }, [buildCivMeta, buildEraFallbackGoal, handleGeminiFailure, isSelectedProviderConfigured, refreshLlmStatus]);
 
   const fetchNews = useCallback(async () => {
     const now = Date.now();
@@ -700,7 +1203,7 @@ function App() {
     lastNewsFetchRef.current = now;
     try {
       const era = HUMAN_ERAS[eraIndexRef.current] || HUMAN_ERAS[0];
-      const res = await generateNewsEvent(statsRef.current, null, llmConfigRef.current, era);
+      const res = await generateNewsEvent(statsRef.current, null, llmConfigRef.current, era, buildCivMeta());
       if (res?.news) {
         addNewsItem(res.news);
         setLastProvenance(res.provenance);
@@ -712,7 +1215,7 @@ function App() {
       }
       handleGeminiFailure(err);
     }
-  }, [addNewsItem, handleGeminiFailure, isSelectedProviderConfigured, refreshLlmStatus]);
+  }, [addNewsItem, buildCivMeta, handleGeminiFailure, isSelectedProviderConfigured, refreshLlmStatus]);
 
 
   // --- Initial Setup ---
@@ -721,7 +1224,11 @@ function App() {
 
     const startEra = HUMAN_ERAS[eraIndexRef.current] || HUMAN_ERAS[0];
     if (newsFeedRef.current.length === 0) {
-      addNewsItem({ id: Date.now().toString(), text: `Dawn of Humanity: ${startEra.name} (${startEra.period}) begins on a new world.`, type: 'positive' });
+      addNewsItem({
+        id: Date.now().toString(),
+        text: `AetherForge Ω online · SkyMetropolis (Agent #0) begins ${startEra.name} with 4 Founders (Aria, Kael, Lyra, Orin).`,
+        type: 'positive',
+      });
     }
     (async () => {
       await refreshLlmStatus();
@@ -733,43 +1240,240 @@ function App() {
   }, [gameStarted]);
 
 
-  // --- Game Loop ---
+  // --- Unified Simulation Game Loop (Founders -> Babes -> Grown Offspring -> Spawned Worlds + AetherForge Ω) ---
   useEffect(() => {
     if (!gameStarted) return;
 
     const intervalId = setInterval(() => {
-      // 1. Calculate income/pop gen
+      // 1. Calculate city income & building telemetry
       let dailyIncome = 0;
-      let dailyPopGrowth = 0;
-      let buildingCounts: Record<string, number> = {};
+      const buildingCounts: Record<string, number> = {};
+      const wanderSpots: Array<{ x: number; y: number }> = [];
 
-      gridRef.current.flat().forEach(tile => {
-        if (tile.buildingType !== BuildingType.None) {
-          const config = liveBuildingsRef.current[tile.buildingType] || BUILDINGS[tile.buildingType];
-          dailyIncome += config.incomeGen;
-          dailyPopGrowth += config.popGen;
-          buildingCounts[tile.buildingType] = (buildingCounts[tile.buildingType] || 0) + 1;
-        }
+      gridRef.current.forEach((row) => {
+        row.forEach((tile) => {
+          if (tile.buildingType !== BuildingType.None) {
+            const config = liveBuildingsRef.current[tile.buildingType] || BUILDINGS[tile.buildingType];
+            dailyIncome += config.incomeGen;
+            buildingCounts[tile.buildingType] = (buildingCounts[tile.buildingType] || 0) + 1;
+            wanderSpots.push({ x: tile.x, y: tile.y });
+          }
+        });
       });
 
-      // Cap population growth by residential count using live genome cap
       const resCount = buildingCounts[BuildingType.Residential] || 0;
-      const maxPop = resCount * worldRulesRef.current.maxPopPerHouse;
+      const parkCount = buildingCounts[BuildingType.Park] || 0;
+      const commCount = buildingCounts[BuildingType.Commercial] || 0;
+      const totalBuildings = Object.values(buildingCounts).reduce((a, b) => a + b, 0);
 
-      // 2. Update Stats
-      setStats(prev => {
-        let newPop = prev.population + dailyPopGrowth;
-        if (newPop > maxPop) newPop = maxPop; // limit
-        if (resCount === 0 && prev.population > 0) newPop = Math.max(0, prev.population - 5); // people leave if no homes
+      const earthCap = Math.max(
+        8,
+        8 + resCount * Math.max(4, Math.round(worldRulesRef.current.maxPopPerHouse / 4)) + parkCount * 2
+      );
+      const nextDay = statsRef.current.day + 1;
+      const miracleActive = miracleTicksLeftRef.current > 0;
+      if (miracleTicksLeftRef.current > 0) {
+        miracleTicksLeftRef.current -= 1;
+      }
 
+      // 2. Age, awaken, and wander Earth Agents (Founders + Babes + Grown Offspring)
+      const maturedNames: string[] = [];
+      let nextAgents: CitizenAgent[] = agentsRef.current.map((ag) => {
+        const nextAge = ag.ageDays + 1;
+        let nextStage = ag.stage;
+        if (ag.stage === 'baby' && nextAge >= 3) {
+          nextStage = 'adult';
+          maturedNames.push(ag.name);
+        }
+
+        const awarenessGain =
+          0.04 + parkCount * 0.014 + commCount * 0.008 + (miracleActive ? 0.06 : 0);
+        const faithGain = 1 + Math.round(parkCount * 0.5);
+
+        let nextTx = ag.tx;
+        let nextTy = ag.ty;
+        if (Math.random() < 0.35) {
+          if (wanderSpots.length > 0 && Math.random() < 0.65) {
+            const spot = wanderSpots[Math.floor(Math.random() * wanderSpots.length)];
+            nextTx = spot.x;
+            nextTy = spot.y;
+          } else {
+            nextTx = Math.floor(Math.random() * GRID_SIZE);
+            nextTy = Math.floor(Math.random() * GRID_SIZE);
+          }
+        }
+
+        return {
+          ...ag,
+          ageDays: nextAge,
+          stage: nextStage,
+          awareness: Math.min(1, +(ag.awareness + awarenessGain).toFixed(3)),
+          faith: Math.min(100, ag.faith + faithGain),
+          tx: nextTx,
+          ty: nextTy,
+        };
+      });
+
+      if (maturedNames.length > 0 && nextAgents.length <= 16) {
+        addNewsItem({
+          id: Date.now().toString() + Math.random(),
+          text: `${maturedNames[0]} grew from a Babe into a full Citizen — gaining Cosmic Awareness to spawn a world!`,
+          type: 'neutral',
+        });
+      }
+
+      // 3. Reproduction: Founders & Grown Adults create new Babes
+      let newBurst: GenesisBurstEvent | null = null;
+      const matureParents = nextAgents.filter((a) => a.stage === 'founder' || a.stage === 'adult');
+      if (matureParents.length >= 2 && nextAgents.length < earthCap) {
+        const birthChance =
+          nextAgents.length < 6
+            ? 0.65
+            : Math.min(
+                0.65,
+                0.22 + resCount * 0.07 + parkCount * 0.05 + (miracleActive ? 0.25 : 0)
+              );
+
+        if (Math.random() < birthChance) {
+          const i1 = Math.floor(Math.random() * matureParents.length);
+          const i2 = (i1 + 1 + Math.floor(Math.random() * (matureParents.length - 1))) % matureParents.length;
+          const p1 = matureParents[i1];
+          const p2 = matureParents[i2];
+          const baby = createBabyAgent(p1, p2, nextDay, gridRef.current);
+
+          nextAgents = nextAgents.map((a) =>
+            a.id === p1.id || a.id === p2.id ? { ...a, babiesHad: a.babiesHad + 1 } : a
+          );
+          nextAgents.push(baby);
+
+          newBurst = {
+            id: Date.now() + Math.random(),
+            x: baby.x,
+            y: baby.y,
+            kind: 'baby',
+            color: baby.color,
+          };
+
+          if (nextAgents.length <= 9 || nextAgents.length % 5 === 0) {
+            addNewsItem({
+              id: Date.now().toString() + Math.random(),
+              text: `Babe Born: ${p1.name} & ${p2.name} welcomed ${baby.name} (Gen ${baby.generation} ${baby.archetype}).`,
+              type: 'positive',
+            });
+          }
+
+          // Occasional prayer transmission from proud parents / awakened children
+          const pendingCount = prayersRef.current.filter((p) => p.status === 'pending').length;
+          if (pendingCount < 4 && Math.random() < 0.28) {
+            const newPrayer: PrayerEmail = {
+              id: `prayer-babe-${nextDay}-${Math.random().toString(36).slice(2, 6)}`,
+              agentId: p1.id,
+              agentName: p1.name,
+              archetype: p1.archetype,
+              subject: `Blessing Requested for Newborn ${baby.name}`,
+              body: `${p2.name} and I welcomed ${baby.name} into Agent #0 SkyMetropolis. Grant awareness so ${baby.name} may one day forge a new world.`,
+              status: 'pending',
+              receivedDay: nextDay,
+            };
+            setPrayers((prev) => [...prev.slice(-24), newPrayer]);
+          }
+        }
+      }
+
+      // 4. Child World Spawning: Awakened Grown Offspring launch their own orbiting 3D worlds
+      let nextWorlds = [...spawnedWorldsRef.current];
+      const pioneer = nextAgents.find(
+        (a) => a.stage === 'adult' && a.ageDays >= 5 && a.awareness >= 0.85
+      );
+      if (pioneer && nextAgents.length >= 6 && nextWorlds.length < 12 && Math.random() < 0.45) {
+        const launched = createSpawnedWorldFromPioneer(pioneer, nextWorlds, nextDay, eraIndexRef.current);
+        nextAgents = nextAgents.filter((a) => a.id !== pioneer.id);
+        nextWorlds.push(launched);
+
+        newBurst = {
+          id: Date.now() + Math.random(),
+          x: pioneer.x,
+          y: pioneer.y,
+          kind: 'world',
+          color: '#38bdf8',
+        };
+        addNewsItem({
+          id: Date.now().toString() + Math.random(),
+          text: `DAUGHTER WORLD SPAWNED! ${pioneer.name} ascended and created "${launched.name}" (${launched.ideology}) in Earth orbit!`,
+          type: 'positive',
+        });
+      }
+
+      // 5. Autonomous simulation inside every Spawned Child World + Cosmic Tribute
+      let cosmicTribute = 0;
+      nextWorlds = nextWorlds.map((w) => {
+        cosmicTribute += w.settlements * 3;
+        const growSettlement = w.settlements < 14 && Math.random() < 0.24 ? 1 : 0;
+        const growBabe = w.population < 36 && Math.random() < 0.42 ? 1 : 0;
+        const nextPop = w.population + growBabe;
+        const nextBabies = Math.max(1, Math.min(12, Math.round(nextPop * 0.35)));
+        const nextComplexity = w.complexity + 3 + growSettlement * 8;
+        const nextPhase: CosmicPhase =
+          nextComplexity >= 140
+            ? 'TRANSCENDENCE'
+            : nextComplexity >= 85
+              ? 'RECONSTRUCTION'
+              : nextComplexity >= 40
+                ? 'STELLAR_AWAKENING'
+                : 'GENESIS';
+
+        return {
+          ...w,
+          settlements: w.settlements + growSettlement,
+          population: nextPop,
+          babies: nextBabies,
+          complexity: nextComplexity,
+          cosmicPhase: nextPhase,
+        };
+      });
+
+      if (newBurst) {
+        setLatestGenesisEvent(newBurst);
+      }
+
+      agentsRef.current = nextAgents;
+      spawnedWorldsRef.current = nextWorlds;
+      setAgents(nextAgents);
+      setSpawnedWorlds(nextWorlds);
+
+      // 6. Update AetherForge Ω Telemetry
+      const avgAwareness =
+        nextAgents.reduce((sum, a) => sum + a.awareness, 0) / Math.max(1, nextAgents.length);
+      const totalComplexity =
+        12 +
+        totalBuildings * 4 +
+        nextAgents.length * 3 +
+        nextWorlds.reduce((sum, w) => sum + Math.round(w.complexity * 0.5), 0);
+      const nextCosmicPhase = computeCosmicPhase(avgAwareness, nextWorlds.length, totalComplexity);
+
+      setAetherState((prev) => ({
+        ...prev,
+        cosmicPhase: nextCosmicPhase,
+        complexity: totalComplexity,
+        faithPoints: prev.faithPoints + 1 + (parkCount > 0 ? 1 : 0),
+        integrity: Math.min(100, +(prev.integrity + 0.15).toFixed(1)),
+        entropy: Math.max(0.02, +(prev.entropy - 0.002).toFixed(3)),
+        globalAwareness: avgAwareness,
+        activeMiracle: miracleTicksLeftRef.current > 0 ? prev.activeMiracle : null,
+      }));
+
+      // 7. Update CityStats & Check Humane Goal Completion
+      const spawnedPop = nextWorlds.reduce((sum, w) => sum + w.population, 0);
+      const newPop = nextAgents.length + spawnedPop;
+
+      setStats((prev) => {
         const civicTax = Math.round((newPop / 10) * worldRulesRef.current.taxPerPop);
         const newStats = {
-          money: Math.max(0, prev.money + dailyIncome + civicTax),
+          money: Math.max(0, prev.money + dailyIncome + civicTax + cosmicTribute),
           population: newPop,
           day: prev.day + 1,
         };
-        
-        // 3. Check Goal Completion
+
         const goal = goalRef.current;
         if (aiEnabledRef.current && goal && !goal.completed) {
           let isMet = false;
@@ -787,13 +1491,12 @@ function App() {
         return newStats;
       });
 
-      // 4. Trigger news
+      // 8. Trigger Chronicle News
       fetchNews();
-
     }, worldRules.tickRateMs);
 
     return () => clearInterval(intervalId);
-  }, [fetchNews, gameStarted, worldRules.tickRateMs]);
+  }, [addNewsItem, fetchNews, gameStarted, worldRules.tickRateMs]);
 
 
   // --- Interaction Logic ---
@@ -956,7 +1659,7 @@ function App() {
 
       lastPlanFetchRef.current = now;
       const era = HUMAN_ERAS[eraIndexRef.current] || HUMAN_ERAS[0];
-      const res = await decideAutonomousPlan(statsRef.current, gridRef.current, goalRef.current, llmConfigRef.current, liveBuildingsRef.current, era);
+      const res = await decideAutonomousPlan(statsRef.current, gridRef.current, goalRef.current, llmConfigRef.current, liveBuildingsRef.current, era, buildCivMeta());
       setAiError(null);
 
       if (res?.plan && Array.isArray(res.plan.actions) && res.plan.actions.length > 0) {
@@ -979,7 +1682,7 @@ function App() {
     } finally {
       isExecutingAutoActionRef.current = false;
     }
-  }, [addNewsItem, executeSingleAction, handleClaimReward, handleGeminiFailure, isSelectedProviderConfigured, refreshLlmStatus]);
+  }, [addNewsItem, buildCivMeta, executeSingleAction, handleClaimReward, handleGeminiFailure, isSelectedProviderConfigured, refreshLlmStatus]);
 
   const handleManualStep = useCallback(async () => {
     if (!aiEnabledRef.current || isExecutingAutoActionRef.current) return;
@@ -1004,7 +1707,7 @@ function App() {
       }
 
       const era = HUMAN_ERAS[eraIndexRef.current] || HUMAN_ERAS[0];
-      const res = await decideAutonomousPlan(statsRef.current, gridRef.current, goalRef.current, llmConfigRef.current, liveBuildingsRef.current, era);
+      const res = await decideAutonomousPlan(statsRef.current, gridRef.current, goalRef.current, llmConfigRef.current, liveBuildingsRef.current, era, buildCivMeta());
       setAiError(null);
 
       if (res?.plan && Array.isArray(res.plan.actions) && res.plan.actions.length > 0) {
@@ -1025,7 +1728,7 @@ function App() {
       setIsManualStepping(false);
       refreshLlmStatus();
     }
-  }, [addNewsItem, executeSingleAction, handleClaimReward, handleGeminiFailure, refreshLlmStatus]);
+  }, [addNewsItem, buildCivMeta, executeSingleAction, handleClaimReward, handleGeminiFailure, refreshLlmStatus]);
 
   useEffect(() => {
     if (!gameStarted || !autonomousMode) return;
@@ -1046,6 +1749,10 @@ function App() {
     setGameStarted(true);
   };
 
+  const pioneerReadyCount = agents.length >= 6
+    ? agents.filter((a) => a.stage === 'adult' && a.ageDays >= 4).length
+    : 0;
+
   return (
     <div className="relative w-screen h-screen overflow-hidden selection:bg-transparent selection:text-transparent bg-sky-900">
       {/* 3D Rendering Layer - Always visible now, providing background for start screen */}
@@ -1055,6 +1762,11 @@ function App() {
           onTileClick={handleTileClick} 
           hoveredTool={selectedTool}
           population={stats.population}
+          agents={agents}
+          spawnedWorlds={spawnedWorlds}
+          focusedWorldId={focusedWorldId}
+          onSelectWorld={setFocusedWorldId}
+          latestGenesisEvent={latestGenesisEvent}
           worldRules={worldRules}
           eraIndex={eraIndex}
         />
@@ -1113,6 +1825,19 @@ function App() {
           onNotifyClientReload={scheduleClientReload}
           onReloadNow={() => { persistNow(); window.location.reload(); }}
           onResetWorld={handleResetWorld}
+          agents={agents}
+          spawnedWorlds={spawnedWorlds}
+          focusedWorldId={focusedWorldId}
+          onSelectWorld={setFocusedWorldId}
+          onSparkBaby={handleSparkBaby}
+          onSpawnWorldNow={handleSpawnWorldNow}
+          pioneerReadyCount={pioneerReadyCount}
+          aetherState={aetherState}
+          prayers={prayers}
+          onMiracle={handleMiracle}
+          onCataclysm={handleCataclysm}
+          onResolvePrayer={handleResolvePrayer}
+          onIgnorePrayer={handleIgnorePrayer}
         />
       )}
 

@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
-import { Canvas, useFrame, ThreeElements } from '@react-three/fiber';
+import { Canvas, useFrame, useThree, ThreeElements } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera, Float } from '@react-three/drei';
 import * as THREE from 'three';
 import { MathUtils } from 'three';
-import { Grid, BuildingType, WorldRules } from '../types';
+import { Grid, BuildingType, WorldRules, CitizenAgent, SpawnedWorld } from '../types';
 import { GRID_SIZE, BUILDINGS, DEFAULT_WORLD_RULES } from '../constants';
 
 declare global {
@@ -389,6 +389,16 @@ const ProceduralBuilding = React.memo(({
           return (
             <>
               <mesh {...commonProps} material={mainMat} geometry={boxGeo} position={[0, 0.3, 0]} scale={[0.7, 0.6, 0.6]} />
+              {eraIndex === 2 && (
+                <group position={[0.3, 0.3, 0.3]}>
+                  <mesh geometry={cylinderGeo} scale={[0.02, 0.6, 0.02]} position={[0, 0.1, 0]}>
+                    <meshStandardMaterial color="#4b5563" />
+                  </mesh>
+                  <mesh geometry={boxGeo} scale={[0.2, 0.15, 0.01]} position={[0.1, 0.3, 0]}>
+                    <meshStandardMaterial color="#991b1b" />
+                  </mesh>
+                </group>
+              )}
               <mesh {...commonProps} material={roofMat} geometry={coneGeo} position={[0, 0.75, 0]} scale={[0.6, 0.4, 0.6]} rotation={[0, Math.PI / 4, 0]} />
               <WindowBlock position={[0.2, 0.3, 0.31]} scale={[0.15, 0.2, 0.05]} neonGlow={neonGlow} buildingHue={buildingHue} />
               <WindowBlock position={[-0.2, 0.3, 0.31]} scale={[0.15, 0.2, 0.05]} neonGlow={neonGlow} buildingHue={buildingHue} />
@@ -829,6 +839,7 @@ const clothesColors = ['#ef4444', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#
 const MAX_AGENTS = 400;
 
 const PopulationSystem = ({
+  agents,
   population,
   grid,
   densityBoost = 100,
@@ -837,6 +848,7 @@ const PopulationSystem = ({
   citizenShape = 0,
   buildingHue = 0,
 }: {
+  agents: CitizenAgent[];
   population: number;
   grid: Grid;
   densityBoost?: number;
@@ -845,8 +857,14 @@ const PopulationSystem = ({
   citizenShape?: number;
   buildingHue?: number;
 }) => {
-  const agentCount = Math.min(Math.floor((population / 2) * (densityBoost / 100)), MAX_AGENTS);
-  const meshRef = useRef<THREE.InstancedMesh>(null);
+  const agentCount = agents.length > 0
+    ? Math.min(agents.length, MAX_AGENTS)
+    : Math.min(Math.max(0, population), MAX_AGENTS);
+
+  const bodyMeshRef = useRef<THREE.InstancedMesh>(null);
+  const headMeshRef = useRef<THREE.InstancedMesh>(null);
+  const auraMeshRef = useRef<THREE.InstancedMesh>(null);
+
   const scaleFactor = Math.max(0.4, Math.min(4, citizenScale / 100));
   const speedFactor = Math.max(0.4, Math.min(3.5, citizenSpeed / 100));
   const activeGeo = citizenShape === 1 ? sphereGeo : citizenShape === 2 ? coneGeo : boxGeo;
@@ -855,7 +873,11 @@ const PopulationSystem = ({
     const tiles: { x: number; y: number }[] = [];
     grid.forEach((row) =>
       row.forEach((tile) => {
-        if (tile.buildingType === BuildingType.Road || tile.buildingType === BuildingType.Park || tile.buildingType === BuildingType.None) {
+        if (
+          tile.buildingType === BuildingType.Road ||
+          tile.buildingType === BuildingType.Park ||
+          tile.buildingType === BuildingType.None
+        ) {
           tiles.push({ x: tile.x, y: tile.y });
         }
       })
@@ -863,57 +885,103 @@ const PopulationSystem = ({
     return tiles;
   }, [grid]);
 
+  // [x, y, tx, ty, speed, phase]
   const agentsState = useRef<Float32Array>(new Float32Array(MAX_AGENTS * 6));
+  const initializedCountRef = useRef<number>(0);
   const dummy = useMemo(() => new THREE.Object3D(), []);
+  const headDummy = useMemo(() => new THREE.Object3D(), []);
+  const auraDummy = useMemo(() => new THREE.Object3D(), []);
 
   useEffect(() => {
     if (agentCount === 0 || walkableTiles.length === 0) return;
-    const newColors = new Float32Array(MAX_AGENTS * 3);
+
+    const bodyColors = new Float32Array(MAX_AGENTS * 3);
+    const headColors = new Float32Array(MAX_AGENTS * 3);
+    const auraColors = new Float32Array(MAX_AGENTS * 3);
 
     for (let i = 0; i < MAX_AGENTS; i++) {
-      const t = walkableTiles[Math.floor(Math.random() * walkableTiles.length)];
-      const x = t.x + getRandomRange(-0.25, 0.25);
-      const y = t.y + getRandomRange(-0.25, 0.25);
+      const ag = agents[i];
+      // Preserve existing moving coordinates for already-spawned agents
+      if (i >= initializedCountRef.current || !Number.isFinite(agentsState.current[i * 6])) {
+        const startX = ag && Number.isFinite(ag.x)
+          ? ag.x
+          : walkableTiles[Math.floor(Math.random() * walkableTiles.length)].x + getRandomRange(-0.22, 0.22);
+        const startY = ag && Number.isFinite(ag.y)
+          ? ag.y
+          : walkableTiles[Math.floor(Math.random() * walkableTiles.length)].y + getRandomRange(-0.22, 0.22);
+        const targetTile = walkableTiles[Math.floor(Math.random() * walkableTiles.length)];
 
-      agentsState.current[i * 6 + 0] = x;
-      agentsState.current[i * 6 + 1] = y;
+        agentsState.current[i * 6 + 0] = startX;
+        agentsState.current[i * 6 + 1] = startY;
+        agentsState.current[i * 6 + 2] = ag && Number.isFinite(ag.tx) ? ag.tx : targetTile.x + getRandomRange(-0.22, 0.22);
+        agentsState.current[i * 6 + 3] = ag && Number.isFinite(ag.ty) ? ag.ty : targetTile.y + getRandomRange(-0.22, 0.22);
+        agentsState.current[i * 6 + 4] = ag?.stage === 'baby' ? getRandomRange(0.008, 0.016) : getRandomRange(0.005, 0.012);
+        agentsState.current[i * 6 + 5] = (i * 1.37) % (Math.PI * 2);
+      }
 
-      const tt = walkableTiles[Math.floor(Math.random() * walkableTiles.length)];
-      agentsState.current[i * 6 + 2] = tt.x + getRandomRange(-0.25, 0.25);
-      agentsState.current[i * 6 + 3] = tt.y + getRandomRange(-0.25, 0.25);
+      const baseHex = ag?.color || clothesColors[i % clothesColors.length];
+      const c = new THREE.Color(baseHex);
+      if (buildingHue !== 0) c.offsetHSL(buildingHue / 360, 0.12, 0);
+      bodyColors[i * 3] = c.r;
+      bodyColors[i * 3 + 1] = c.g;
+      bodyColors[i * 3 + 2] = c.b;
 
-      agentsState.current[i * 6 + 4] = getRandomRange(0.005, 0.015);
-      agentsState.current[i * 6 + 5] = Math.random() * Math.PI * 2;
+      const hc = new THREE.Color(ag?.stage === 'baby' ? '#fde68a' : ag?.stage === 'founder' ? '#fef3c7' : '#fed7aa');
+      headColors[i * 3] = hc.r;
+      headColors[i * 3 + 1] = hc.g;
+      headColors[i * 3 + 2] = hc.b;
 
-      const c = new THREE.Color(clothesColors[Math.floor(Math.random() * clothesColors.length)]);
-      if (buildingHue !== 0) c.offsetHSL(buildingHue / 360, 0.15, 0);
-      newColors[i * 3] = c.r;
-      newColors[i * 3 + 1] = c.g;
-      newColors[i * 3 + 2] = c.b;
+      const ac = new THREE.Color(
+        ag?.stage === 'founder'
+          ? '#fbbf24'
+          : ag?.stage === 'baby'
+            ? '#f472b6'
+            : ag && ag.ageDays >= 4
+              ? '#38bdf8'
+              : '#94a3b8'
+      );
+      auraColors[i * 3] = ac.r;
+      auraColors[i * 3 + 1] = ac.g;
+      auraColors[i * 3 + 2] = ac.b;
     }
 
-    if (meshRef.current) {
-      meshRef.current.count = agentCount;
-      meshRef.current.instanceColor = new THREE.InstancedBufferAttribute(newColors, 3);
-      meshRef.current.frustumCulled = false;
-    }
-  }, [agentCount, walkableTiles, buildingHue, citizenShape]);
+    initializedCountRef.current = Math.max(initializedCountRef.current, agentCount);
+
+    const applyMesh = (mesh: THREE.InstancedMesh | null, colBuf: Float32Array) => {
+      if (!mesh) return;
+      mesh.count = agentCount;
+      mesh.instanceColor = new THREE.InstancedBufferAttribute(colBuf, 3);
+      mesh.frustumCulled = false;
+    };
+    applyMesh(bodyMeshRef.current, bodyColors);
+    applyMesh(headMeshRef.current, headColors);
+    applyMesh(auraMeshRef.current, auraColors);
+  }, [agentCount, agents, walkableTiles, buildingHue, citizenShape, densityBoost]);
 
   useFrame((state) => {
-    if (!meshRef.current || agentCount === 0 || walkableTiles.length === 0) return;
-    meshRef.current.count = agentCount;
+    if (!bodyMeshRef.current || !headMeshRef.current || !auraMeshRef.current || agentCount === 0 || walkableTiles.length === 0) {
+      return;
+    }
+    bodyMeshRef.current.count = agentCount;
+    headMeshRef.current.count = agentCount;
+    auraMeshRef.current.count = agentCount;
     const time = state.clock.elapsedTime;
 
     for (let i = 0; i < agentCount; i++) {
       const idx = i * 6;
       if (idx + 5 >= agentsState.current.length) break;
 
+      const ag = agents[i];
+      const isFounder = ag?.stage === 'founder';
+      const isBaby = ag?.stage === 'baby';
+      const isPioneerReady = ag?.stage === 'adult' && ag.ageDays >= 4;
+
       let x = agentsState.current[idx];
       let y = agentsState.current[idx + 1];
       let tx = agentsState.current[idx + 2];
       let ty = agentsState.current[idx + 3];
-      const rawSpeed = agentsState.current[idx + 4] || 0.01;
-      const speed = rawSpeed * speedFactor;
+      const rawSpeed = agentsState.current[idx + 4] || 0.009;
+      const speed = rawSpeed * speedFactor * (isBaby ? 1.25 : 1);
       const animOffset = agentsState.current[idx + 5] || 0;
 
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(tx) || !Number.isFinite(ty)) {
@@ -928,10 +996,17 @@ const PopulationSystem = ({
       const dy = ty - y;
       const dist = Math.sqrt(dx * dx + dy * dy);
 
-      if (dist < 0.12) {
-        const tt = walkableTiles[Math.floor(Math.random() * walkableTiles.length)];
-        tx = tt.x + getRandomRange(-0.25, 0.25);
-        ty = tt.y + getRandomRange(-0.25, 0.25);
+      if (dist < 0.14) {
+        // Babies happily follow near one of the founders/adults when available
+        if (isBaby && agentCount > 1 && Math.random() < 0.72) {
+          const parentIdx = i % Math.min(4, agentCount);
+          tx = (agentsState.current[parentIdx * 6] + getRandomRange(-0.45, 0.45) + GRID_SIZE) % GRID_SIZE;
+          ty = Math.max(0, Math.min(GRID_SIZE - 1, agentsState.current[parentIdx * 6 + 1] + getRandomRange(-0.45, 0.45)));
+        } else {
+          const tt = walkableTiles[Math.floor(Math.random() * walkableTiles.length)];
+          tx = tt.x + getRandomRange(-0.25, 0.25);
+          ty = tt.y + getRandomRange(-0.25, 0.25);
+        }
         agentsState.current[idx + 2] = tx;
         agentsState.current[idx + 3] = ty;
       } else {
@@ -941,25 +1016,353 @@ const PopulationSystem = ({
         agentsState.current[idx + 1] = y;
       }
 
-      const bounce = Math.abs(Math.sin(time * 10 * speedFactor + animOffset)) * 0.025 * scaleFactor;
-      const height = 0.18 * scaleFactor;
-      const width = (citizenShape === 0 ? 0.075 : 0.1) * scaleFactor;
+      const stageScale = isFounder ? 1.32 : isBaby ? 0.56 : 1.02;
+      const effScale = scaleFactor * stageScale;
+      const bounceFreq = isBaby ? 15 : 10;
+      const bounce = Math.abs(Math.sin(time * bounceFreq * speedFactor + animOffset)) * (isBaby ? 0.04 : 0.025) * effScale;
 
-      computeSurfaceTransform(x, y, 0.14 + height / 2 + bounce, dummy.position, dummy.quaternion, -Math.atan2(dy, dx));
-      dummy.scale.set(width, height, width);
+      const bodyH = 0.14 * effScale;
+      const bodyW = (citizenShape === 0 ? 0.085 : 0.1) * effScale;
+      const heading = -Math.atan2(dy, dx);
+
+      computeSurfaceTransform(x, y, 0.14 + bodyH / 2 + bounce, dummy.position, dummy.quaternion, heading);
+      dummy.scale.set(bodyW, bodyH, bodyW);
       dummy.updateMatrix();
-      meshRef.current.setMatrixAt(i, dummy.matrix);
+      bodyMeshRef.current.setMatrixAt(i, dummy.matrix);
+
+      const headR = 0.052 * effScale;
+      computeSurfaceTransform(x, y, 0.14 + bodyH + headR * 0.85 + bounce, headDummy.position, headDummy.quaternion, heading);
+      headDummy.scale.setScalar(headR);
+      headDummy.updateMatrix();
+      headMeshRef.current.setMatrixAt(i, headDummy.matrix);
+
+      if (isFounder || isBaby || isPioneerReady) {
+        const haloSpin = time * (isBaby ? 3.5 : 1.8) + animOffset;
+        const haloOffset = isBaby ? 0.14 + bodyH + headR * 2.1 + bounce * 1.4 : 0.14 + bodyH + headR * 2.3 + bounce;
+        computeSurfaceTransform(x, y, haloOffset, auraDummy.position, auraDummy.quaternion, haloSpin);
+        auraDummy.rotateX(Math.PI / 2);
+        const haloSize = isFounder ? 0.19 * effScale : isBaby ? 0.16 * effScale : 0.15 * effScale;
+        auraDummy.scale.setScalar(haloSize);
+      } else {
+        auraDummy.position.set(0, 0, 0);
+        auraDummy.scale.setScalar(0.0001);
+      }
+      auraDummy.updateMatrix();
+      auraMeshRef.current.setMatrixAt(i, auraDummy.matrix);
     }
-    meshRef.current.instanceMatrix.needsUpdate = true;
+
+    bodyMeshRef.current.instanceMatrix.needsUpdate = true;
+    headMeshRef.current.instanceMatrix.needsUpdate = true;
+    auraMeshRef.current.instanceMatrix.needsUpdate = true;
   });
 
   if (agentCount === 0) return null;
 
   return (
-    <instancedMesh key={`pop-${citizenShape}`} ref={meshRef} args={[activeGeo, undefined, MAX_AGENTS]} castShadow frustumCulled={false} dispose={null}>
-      <meshStandardMaterial roughness={0.7} />
-    </instancedMesh>
+    <group key={`pop-${citizenShape}`}>
+      <instancedMesh ref={bodyMeshRef} args={[activeGeo, undefined, MAX_AGENTS]} castShadow frustumCulled={false} dispose={null}>
+        <meshStandardMaterial roughness={0.68} />
+      </instancedMesh>
+      <instancedMesh ref={headMeshRef} args={[sphereGeo, undefined, MAX_AGENTS]} castShadow frustumCulled={false} dispose={null}>
+        <meshStandardMaterial roughness={0.5} />
+      </instancedMesh>
+      <instancedMesh ref={auraMeshRef} args={[torusGeo, undefined, MAX_AGENTS]} frustumCulled={false} dispose={null}>
+        <meshStandardMaterial emissive="#ffffff" emissiveIntensity={0.95} roughness={0.2} toneMapped={false} />
+      </instancedMesh>
+    </group>
   );
+};
+
+export interface GenesisBurstEvent {
+  id: number;
+  x: number;
+  y: number;
+  kind: 'baby' | 'world';
+  color: string;
+}
+
+const GenesisFxSystem = ({ latestEvent }: { latestEvent: GenesisBurstEvent | null }) => {
+  const ringRef = useRef<THREE.Mesh>(null);
+  const orbRef = useRef<THREE.Mesh>(null);
+  const activeRef = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    kind: 'baby' | 'world';
+    color: THREE.Color;
+    startTime: number;
+  } | null>(null);
+  const clockRef = useRef(0);
+
+  useEffect(() => {
+    if (!latestEvent) return;
+    activeRef.current = {
+      id: latestEvent.id,
+      x: latestEvent.x,
+      y: latestEvent.y,
+      kind: latestEvent.kind,
+      color: new THREE.Color(latestEvent.color),
+      startTime: clockRef.current,
+    };
+  }, [latestEvent]);
+
+  useFrame((state) => {
+    clockRef.current = state.clock.elapsedTime;
+    const act = activeRef.current;
+    if (!ringRef.current || !orbRef.current) return;
+
+    if (!act) {
+      ringRef.current.visible = false;
+      orbRef.current.visible = false;
+      return;
+    }
+
+    const elapsed = clockRef.current - act.startTime;
+    const duration = act.kind === 'world' ? 2.4 : 1.7;
+    if (elapsed > duration) {
+      ringRef.current.visible = false;
+      orbRef.current.visible = false;
+      return;
+    }
+
+    const p = Math.min(1, Math.max(0, elapsed / duration));
+    ringRef.current.visible = true;
+    orbRef.current.visible = true;
+
+    const rise = act.kind === 'world' ? 0.2 + p * 2.8 : 0.22 + p * 0.9;
+    computeSurfaceTransform(act.x, act.y, rise, orbRef.current.position, orbRef.current.quaternion);
+    orbRef.current.scale.setScalar((1 - p * 0.4) * (act.kind === 'world' ? 0.22 : 0.14));
+
+    computeSurfaceTransform(act.x, act.y, 0.2 + p * 0.45, ringRef.current.position, ringRef.current.quaternion);
+    ringRef.current.rotateX(Math.PI / 2);
+    const ringScale = 0.35 + p * (act.kind === 'world' ? 2.2 : 1.4);
+    ringRef.current.scale.setScalar(ringScale);
+
+    const ringMat = ringRef.current.material as THREE.MeshBasicMaterial;
+    const orbMat = orbRef.current.material as THREE.MeshBasicMaterial;
+    ringMat.color.copy(act.color);
+    ringMat.opacity = (1 - p) * 0.9;
+    orbMat.color.copy(act.color);
+    orbMat.opacity = 1 - p * 0.8;
+  });
+
+  return (
+    <group raycast={() => null}>
+      <mesh ref={ringRef} geometry={torusGeo} visible={false}>
+        <meshBasicMaterial transparent opacity={0.9} depthWrite={false} />
+      </mesh>
+      <mesh ref={orbRef} geometry={sphereGeo} visible={false}>
+        <meshBasicMaterial transparent opacity={0.9} depthWrite={false} />
+      </mesh>
+    </group>
+  );
+};
+
+// --- Orbiting Spawned Worlds (created by matured babes / new agents) ---
+
+const SpawnedWorldGlobe = React.memo(({
+  world,
+  sharedPlanetTex,
+  isFocused,
+  onSelectWorld,
+  worldPositionsRef,
+}: {
+  world: SpawnedWorld;
+  sharedPlanetTex: THREE.CanvasTexture | null;
+  isFocused: boolean;
+  onSelectWorld: (id: number) => void;
+  worldPositionsRef: React.MutableRefObject<Record<number, THREE.Vector3>>;
+}) => {
+  const groupRef = useRef<THREE.Group>(null);
+  const spinRef = useRef<THREE.Group>(null);
+  const settlersRef = useRef<THREE.Group>(null);
+
+  const surfaceTint = useMemo(() => {
+    const c = new THREE.Color('#a7f3d0');
+    c.setHSL((((world.biomeHue % 360) + 360) % 360) / 360, 0.52, 0.72);
+    return c;
+  }, [world.biomeHue]);
+
+  const haloTint = useMemo(() => {
+    const c = new THREE.Color('#38bdf8');
+    c.offsetHSL(world.biomeHue / 360, 0.2, 0.05);
+    return `#${c.getHexString()}`;
+  }, [world.biomeHue]);
+
+  // Precompute Fibonacci-sphere surface poses for tiny settlements on the spawned world
+  const settlementSlots = useMemo(() => {
+    const slots: Array<{ pos: THREE.Vector3; quat: THREE.Quaternion; tall: boolean; hue: string }> = [];
+    const maxSlots = 14;
+    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+    const upVec = new THREE.Vector3(0, 1, 0);
+
+    for (let i = 0; i < maxSlots; i++) {
+      const y = 1 - (i / (maxSlots - 1)) * 2;
+      const r = Math.sqrt(Math.max(0, 1 - y * y));
+      const theta = goldenAngle * i + world.seed;
+      const dir = new THREE.Vector3(Math.cos(theta) * r, y, Math.sin(theta) * r).normalize();
+      const pos = dir.clone().multiplyScalar(world.radius + 0.04);
+      const quat = new THREE.Quaternion().setFromUnitVectors(upVec, dir);
+      const col = new THREE.Color(i % 3 === 0 ? '#f87171' : i % 3 === 1 ? '#60a5fa' : '#facc15');
+      col.offsetHSL(world.biomeHue / 360, 0, 0);
+      slots.push({ pos, quat, tall: i % 2 === 0, hue: `#${col.getHexString()}` });
+    }
+    return slots;
+  }, [world.radius, world.seed, world.biomeHue]);
+
+  const activeSettlements = Math.min(settlementSlots.length, Math.max(1, world.settlements));
+  const activeMiniSettlers = Math.min(10, Math.max(1, world.population));
+
+  useFrame((state) => {
+    const t = state.clock.elapsedTime;
+    const angle = world.orbitAngle + t * world.orbitSpeed;
+    const x = Math.cos(angle) * world.orbitRadius;
+    const z = Math.sin(angle) * world.orbitRadius * Math.cos(world.orbitInclination);
+    const y = Math.sin(angle) * world.orbitRadius * Math.sin(world.orbitInclination);
+
+    if (groupRef.current) {
+      groupRef.current.position.set(x, y, z);
+      if (!worldPositionsRef.current[world.id]) {
+        worldPositionsRef.current[world.id] = new THREE.Vector3();
+      }
+      worldPositionsRef.current[world.id].set(x, y, z);
+    }
+
+    if (spinRef.current) {
+      spinRef.current.rotation.y = t * 0.25 + world.seed;
+    }
+
+    if (settlersRef.current) {
+      settlersRef.current.children.forEach((child, i) => {
+        const a = t * (0.9 + (i % 3) * 0.25) + i * 1.1 + world.seed;
+        const lat = Math.sin(t * 0.4 + i * 1.7) * 0.9;
+        const r = world.radius + 0.07 + Math.abs(Math.sin(t * 9 + i)) * 0.025;
+        child.position.set(
+          r * Math.cos(lat) * Math.sin(a),
+          r * Math.sin(lat),
+          r * Math.cos(lat) * Math.cos(a)
+        );
+      });
+    }
+  });
+
+  useEffect(() => {
+    return () => {
+      delete worldPositionsRef.current[world.id];
+    };
+  }, [world.id, worldPositionsRef]);
+
+  return (
+    <group ref={groupRef}>
+      <group ref={spinRef}>
+        <mesh
+          castShadow
+          receiveShadow
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.delta <= 6) onSelectWorld(world.id);
+          }}
+        >
+          <sphereGeometry args={[world.radius, 28, 20]} />
+          <meshStandardMaterial
+            map={sharedPlanetTex || undefined}
+            color={surfaceTint}
+            roughness={0.62}
+            metalness={0.14}
+          />
+        </mesh>
+
+        {/* Atmospheric Halo */}
+        <mesh raycast={() => null}>
+          <sphereGeometry args={[world.radius * 1.12, 20, 16]} />
+          <meshBasicMaterial
+            color={isFocused ? '#fde047' : haloTint}
+            side={THREE.BackSide}
+            transparent
+            opacity={isFocused ? 0.42 : 0.28}
+            depthWrite={false}
+          />
+        </mesh>
+
+        {/* Selection ring if focused */}
+        {isFocused && (
+          <mesh rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+            <torusGeometry args={[world.radius * 1.48, 0.025, 8, 36]} />
+            <meshBasicMaterial color="#fde047" transparent opacity={0.85} />
+          </mesh>
+        )}
+
+        {/* Settlements built on the spawned world */}
+        {settlementSlots.slice(0, activeSettlements).map((slot, idx) => (
+          <group key={idx} position={slot.pos} quaternion={slot.quat} raycast={() => null}>
+            <mesh
+              geometry={slot.tall ? boxGeo : roundConeGeo}
+              position={[0, slot.tall ? 0.06 : 0.055, 0]}
+              scale={slot.tall ? [0.09, 0.14, 0.09] : [0.08, 0.13, 0.08]}
+            >
+              <meshStandardMaterial color={slot.hue} flatShading roughness={0.75} />
+            </mesh>
+          </group>
+        ))}
+
+        {/* Mini settlers & babes moving on the spawned world */}
+        <group ref={settlersRef} raycast={() => null}>
+          {Array.from({ length: activeMiniSettlers }).map((_, idx) => (
+            <mesh key={idx} geometry={sphereGeo} scale={idx === 0 ? 0.055 : 0.038}>
+              <meshStandardMaterial
+                color={idx === 0 ? '#fbbf24' : '#f472b6'}
+                emissive={idx === 0 ? '#f59e0b' : '#ec4899'}
+                emissiveIntensity={0.55}
+              />
+            </mesh>
+          ))}
+        </group>
+      </group>
+    </group>
+  );
+});
+
+const CameraFocusController = ({
+  focusedWorldId,
+  worldPositionsRef,
+  controlsRef,
+}: {
+  focusedWorldId: number | null;
+  worldPositionsRef: React.MutableRefObject<Record<number, THREE.Vector3>>;
+  controlsRef: React.RefObject<any>;
+}) => {
+  const { camera } = useThree();
+  const prevTargetPosRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
+  const lastFocusedRef = useRef<number | null>(null);
+  const desiredTargetRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
+  const deltaRef = useRef<THREE.Vector3>(new THREE.Vector3());
+
+  useFrame(() => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+
+    const targetWorldPos =
+      focusedWorldId && focusedWorldId > 0 && worldPositionsRef.current[focusedWorldId]
+        ? worldPositionsRef.current[focusedWorldId]
+        : desiredTargetRef.current.set(0, 0, 0);
+
+    if (lastFocusedRef.current !== focusedWorldId) {
+      lastFocusedRef.current = focusedWorldId;
+      prevTargetPosRef.current.copy(targetWorldPos);
+    }
+
+    // Move camera along with orbiting world delta
+    deltaRef.current.subVectors(targetWorldPos, prevTargetPosRef.current);
+    if (deltaRef.current.lengthSq() < 4) {
+      camera.position.add(deltaRef.current);
+    }
+    prevTargetPosRef.current.copy(targetWorldPos);
+
+    controls.target.lerp(targetWorldPos, 0.1);
+    controls.update();
+  });
+
+  return null;
 };
 
 // Orbiting Planetary Clouds & Birds
@@ -1045,6 +1448,41 @@ const OrbitingBird = ({
     </group>
   );
 };
+
+const PlanetaryRing = React.memo(({ color = '#94a3b8' }: { color?: string }) => {
+  const ringRef = useRef<THREE.InstancedMesh>(null);
+  const count = 300;
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+
+  useEffect(() => {
+    if (!ringRef.current) return;
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2 + Math.random() * 0.2;
+      const radius = 11 + Math.random() * 2.5;
+      const x = Math.cos(angle) * radius;
+      const z = Math.sin(angle) * radius;
+      const y = (Math.random() - 0.5) * 0.8;
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
+      dummy.scale.setScalar(0.05 + Math.random() * 0.12);
+      dummy.updateMatrix();
+      ringRef.current.setMatrixAt(i, dummy.matrix);
+    }
+    ringRef.current.instanceMatrix.needsUpdate = true;
+  }, [count, dummy]);
+
+  useFrame((state) => {
+    if (ringRef.current) {
+      ringRef.current.rotation.y += 0.0005;
+    }
+  });
+
+  return (
+    <instancedMesh ref={ringRef} args={[octaGeo, undefined, count]} rotation={[Math.PI / 8, 0, Math.PI / 12]}>
+      <meshStandardMaterial color={color} roughness={0.8} />
+    </instancedMesh>
+  );
+});
 
 const Starfield = React.memo(() => {
   const starGeo = useMemo(() => {
@@ -1136,6 +1574,7 @@ const EnvironmentEffects = ({
   return (
     <group raycast={() => null}>
       <Starfield />
+      <PlanetaryRing color={isNight ? '#475569' : '#94a3b8'} />
       <PlanetGlobe biomeHue={biomeHue} isNight={isNight} atmosphereColor={atmosphereColor} />
 
       {/* Orbiting Clouds */}
@@ -1249,6 +1688,11 @@ interface IsoMapProps {
   onTileClick: (x: number, y: number) => void;
   hoveredTool: BuildingType;
   population: number;
+  agents?: CitizenAgent[];
+  spawnedWorlds?: SpawnedWorld[];
+  focusedWorldId?: number | null;
+  onSelectWorld?: (worldId: number | null) => void;
+  latestGenesisEvent?: GenesisBurstEvent | null;
   worldRules?: WorldRules;
   eraIndex?: number;
 }
@@ -1305,11 +1749,25 @@ const IsoMap: React.FC<IsoMapProps> = ({
   onTileClick,
   hoveredTool,
   population,
+  agents = [],
+  spawnedWorlds = [],
+  focusedWorldId = null,
+  onSelectWorld,
+  latestGenesisEvent = null,
   worldRules = DEFAULT_WORLD_RULES,
   eraIndex = 0,
 }) => {
   const [hoveredTile, setHoveredTile] = useState<{ x: number; y: number } | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const controlsRef = useRef<any>(null);
+  const worldPositionsRef = useRef<Record<number, THREE.Vector3>>({});
+  const sharedChildPlanetTex = useMemo(() => createPlanetTexture(), []);
+
+  useEffect(() => {
+    return () => {
+      sharedChildPlanetTex?.dispose();
+    };
+  }, [sharedChildPlanetTex]);
 
   const handleHover = useCallback((x: number, y: number) => {
     setHoveredTile({ x, y });
@@ -1318,6 +1776,10 @@ const IsoMap: React.FC<IsoMapProps> = ({
   const handleLeave = useCallback(() => {
     setHoveredTile(null);
   }, []);
+
+  const handleSelectWorld = useCallback((id: number) => {
+    if (onSelectWorld) onSelectWorld(id);
+  }, [onSelectWorld]);
 
   const showPreview = hoveredTile && grid[hoveredTile.y]?.[hoveredTile.x]?.buildingType === BuildingType.None && hoveredTool !== BuildingType.None;
   const previewColor = showPreview ? (BUILDINGS[hoveredTool]?.color || 'white') : 'white';
@@ -1364,20 +1826,26 @@ const IsoMap: React.FC<IsoMapProps> = ({
         }}
       >
         <color attach="background" args={[atmosphere.spaceColor]} />
-        <fog attach="fog" args={[atmosphere.spaceColor, 34, 88]} />
-        <PerspectiveCamera makeDefault position={[0, 4.5, 13.5]} fov={45} near={0.1} far={200} />
+        <fog attach="fog" args={[atmosphere.spaceColor, 38, 96]} />
+        <PerspectiveCamera makeDefault position={[0, 4.5, 13.8]} fov={45} near={0.1} far={220} />
 
         <OrbitControls
+          ref={controlsRef}
           enablePan={false}
           enableRotate={true}
           enableZoom={true}
           enableDamping={true}
           dampingFactor={0.07}
-          minDistance={7.8}
-          maxDistance={24}
+          minDistance={focusedWorldId ? 2.4 : 7.8}
+          maxDistance={28}
           minPolarAngle={0.12}
           maxPolarAngle={Math.PI - 0.12}
-          target={[0, 0, 0]}
+        />
+
+        <CameraFocusController
+          focusedWorldId={focusedWorldId}
+          worldPositionsRef={worldPositionsRef}
+          controlsRef={controlsRef}
         />
 
         <hemisphereLight args={[atmosphere.ambientColor, atmosphere.groundFillColor, atmosphere.ambientIntensity]} />
@@ -1403,6 +1871,18 @@ const IsoMap: React.FC<IsoMapProps> = ({
           birdScale={worldRules.birdScale}
           atmosphereColor={atmosphere.haloColor}
         />
+
+        {/* Orbiting Spawned Daughter Worlds created by new-generation agents */}
+        {spawnedWorlds.map((world) => (
+          <SpawnedWorldGlobe
+            key={world.id}
+            world={world}
+            sharedPlanetTex={sharedChildPlanetTex}
+            isFocused={focusedWorldId === world.id}
+            onSelectWorld={handleSelectWorld}
+            worldPositionsRef={worldPositionsRef}
+          />
+        ))}
 
         <group>
           {grid.map((row, y) =>
@@ -1461,6 +1941,7 @@ const IsoMap: React.FC<IsoMapProps> = ({
               buildingHue={worldRules.buildingHue}
             />
             <PopulationSystem
+              agents={agents}
               population={population}
               grid={grid}
               densityBoost={worldRules.densityBoost}
@@ -1469,6 +1950,7 @@ const IsoMap: React.FC<IsoMapProps> = ({
               citizenShape={worldRules.citizenShape}
               buildingHue={worldRules.buildingHue}
             />
+            <GenesisFxSystem latestEvent={latestGenesisEvent} />
 
             {showPreview && hoveredTile && previewPose && (
               <group position={previewPose.pos} quaternion={previewPose.quat} scale={[0.72, 0.72 * buildingYScale, 0.72]}>

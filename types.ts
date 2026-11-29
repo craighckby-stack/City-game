@@ -37,6 +37,88 @@ export interface CityStats {
   day: number;
 }
 
+export type AgentStage = 'founder' | 'baby' | 'adult';
+
+export type Archetype = 'PROPHET' | 'SCHOLAR' | 'ARTISAN' | 'SAGE' | 'EXPLORER' | 'ARCHITECT';
+
+export type Ideology = 'THEOCRACY' | 'TECHNOCRACY' | 'DEMOCRACY' | 'HARMONY' | 'ANARCHY';
+
+export type CosmicPhase =
+  | 'GENESIS'
+  | 'STELLAR_AWAKENING'
+  | 'RECONSTRUCTION'
+  | 'TRANSCENDENCE'
+  | 'SINGULARITY';
+
+export interface CitizenAgent {
+  id: string;
+  name: string;
+  stage: AgentStage;
+  archetype: Archetype;
+  worldId: number; // 0 = Agent #0 Origin (SkyMetropolis)
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+  color: string;
+  ageDays: number;
+  babiesHad: number;
+  awareness: number; // 0..1 (Architect threshold >= 0.85)
+  faith: number;     // 0..100
+  generation: number;
+  parentNames?: [string, string];
+  bornDay: number;
+}
+
+export interface SpawnedWorld {
+  id: number;
+  name: string;
+  parentWorldId: number;
+  founderName: string;
+  creatorArchetype: Archetype;
+  manifesto: string;
+  ideology: Ideology;
+  cosmicPhase: CosmicPhase;
+  parentNames?: [string, string];
+  orbitRadius: number;
+  orbitAngle: number;
+  orbitInclination: number;
+  orbitSpeed: number;
+  biomeHue: number;
+  radius: number;
+  seed: number;
+  eraIndex: number;
+  settlements: number;
+  population: number;
+  babies: number;
+  complexity: number;
+  integrity: number;
+  bornDay: number;
+}
+
+export interface PrayerEmail {
+  id: string;
+  agentId: string;
+  agentName: string;
+  archetype: Archetype;
+  subject: string;
+  body: string;
+  status: 'pending' | 'answered' | 'ignored';
+  receivedDay: number;
+  response?: string;
+}
+
+export interface AetherForgeState {
+  originAgentLabel: string;
+  cosmicPhase: CosmicPhase;
+  complexity: number;
+  integrity: number;
+  faithPoints: number;
+  entropy: number;
+  globalAwareness: number;
+  activeMiracle: string | null;
+}
+
 export interface HumanEra {
   id: number;
   name: string;

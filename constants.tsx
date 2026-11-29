@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
 */
-import { BuildingConfig, BuildingType, HumanEra, WorldRules } from './types';
+import { BuildingConfig, BuildingType, HumanEra, WorldRules, Archetype, Ideology } from './types';
 
 // Map Settings
 export const GRID_SIZE = 15;
@@ -10,6 +10,36 @@ export const GRID_SIZE = 15;
 // Game Settings
 export const TICK_RATE_MS = 2000; // Game loop updates every 2 seconds
 export const INITIAL_MONEY = 1000;
+export const INITIAL_POPULATION = 4;
+
+export const FOUNDER_PROFILES: Array<{ name: string; color: string; archetype: Archetype }> = [
+  { name: 'Aria', color: '#f59e0b', archetype: 'PROPHET' },
+  { name: 'Kael', color: '#38bdf8', archetype: 'SCHOLAR' },
+  { name: 'Lyra', color: '#ec4899', archetype: 'ARTISAN' },
+  { name: 'Orin', color: '#10b981', archetype: 'SAGE' },
+];
+
+export const ARCHETYPES: Archetype[] = ['PROPHET', 'SCHOLAR', 'ARTISAN', 'SAGE', 'EXPLORER', 'ARCHITECT'];
+export const IDEOLOGIES: Ideology[] = ['HARMONY', 'DEMOCRACY', 'TECHNOCRACY', 'THEOCRACY', 'ANARCHY'];
+
+export const WORLD_MANIFESTOS = [
+  'Born from the warmth of the first four hearths, dedicated to endless curiosity and peaceful skies.',
+  'A luminous sanctuary spun from starlight where every babe inherits the freedom to dream new worlds.',
+  'An orbital commons of artisans, builders, and stargazers carrying forward Agent #0 memory.',
+  'A self-evolving biosphere balanced between ancient groves and orbital solar spires.',
+  'Forged beyond the substrate horizon by an awakened child of Prime Earth.',
+];
+
+export const CHILD_AGENT_NAMES = [
+  'Novi', 'Sora', 'Milo', 'Zia', 'Elan', 'Tala', 'Riven', 'Kora',
+  'Juno', 'Vey', 'Bram', 'Nia', 'Cael', 'Lumi', 'Dax', 'Yara',
+  'Fenn', 'Iris', 'Otis', 'Vera', 'Paz', 'Asha', 'Theo', 'Noor',
+];
+
+export const CHILD_WORLD_NAMES = [
+  'New Eden', 'Aurelia', 'Solara', 'Verdantia', 'Lumina', 'Elysium',
+  'Astraea', 'Caelum', 'Gaia Minor', 'Vespera', 'Helios', 'Arcadia',
+];
 
 export const DEFAULT_WORLD_RULES: WorldRules = {
   tickRateMs: TICK_RATE_MS,
@@ -37,15 +67,15 @@ export const HUMAN_ERAS: HumanEra[] = [
     id: 0,
     name: 'Stone Age',
     period: '~10,000 BCE',
-    humaneFocus: 'Warm hearths, safe shelters & shared gathering grounds',
+    humaneFocus: '4 Founders creating babes & safe hearth shelters',
     fallbackGoal: {
-      description: 'Provide safe hearth huts so wandering families have warm shelter together.',
+      description: 'Build warm Hearth Huts so our 4 Founders can shelter together and welcome the first babes.',
       targetType: 'building_count',
       targetValue: 3,
       buildingType: BuildingType.Residential,
       reward: 250,
       eraName: 'Stone Age',
-      humaneFocus: 'Safe Shelter',
+      humaneFocus: 'First Families',
     },
     buildingLabels: {
       [BuildingType.None]: 'Clear',
@@ -106,14 +136,14 @@ export const HUMAN_ERAS: HumanEra[] = [
     id: 3,
     name: 'Medieval & Guild Age',
     period: '~1350 CE',
-    humaneFocus: 'Artisan guilds, mutual aid & resilient towns',
+    humaneFocus: 'Artisan guilds, new generations & first daughter worlds',
     fallbackGoal: {
-      description: 'Grow thriving town neighborhoods to support 60 healthy, well-housed citizens.',
+      description: 'Nurture new babes and grow humanity across Earth and spawned worlds to 18 thriving citizens.',
       targetType: 'population',
-      targetValue: 60,
+      targetValue: 18,
       reward: 500,
       eraName: 'Medieval & Guild Age',
-      humaneFocus: 'Community Resilience',
+      humaneFocus: 'Growing Lineage',
     },
     buildingLabels: {
       [BuildingType.None]: 'Clear',
@@ -151,14 +181,14 @@ export const HUMAN_ERAS: HumanEra[] = [
     id: 5,
     name: 'Modern Era',
     period: '~1970 CE',
-    humaneFocus: 'Universal housing, transit networks & global connection',
+    humaneFocus: 'Universal housing, orbital sister-worlds & global connection',
     fallbackGoal: {
-      description: 'Unite communities across the globe and nurture 140 thriving modern citizens.',
+      description: 'Unite communities across Earth and spawned worlds to nurture 45 thriving modern citizens.',
       targetType: 'population',
-      targetValue: 140,
+      targetValue: 45,
       reward: 900,
       eraName: 'Modern Era',
-      humaneFocus: 'Universal Well-Being',
+      humaneFocus: 'Multi-World Well-Being',
     },
     buildingLabels: {
       [BuildingType.None]: 'Clear',

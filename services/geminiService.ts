@@ -24,6 +24,13 @@ export interface LlmConfigSelection {
   geminiModel: string;
 }
 
+export interface CivilizationMeta {
+  founders: number;
+  babies: number;
+  adults: number;
+  worlds: number;
+}
+
 let rateLimitUntilMs = 0;
 
 export class GeminiServiceError extends Error {
@@ -220,7 +227,8 @@ export const generateCityGoal = async (
   grid: Grid,
   llmConfig: LlmConfigSelection,
   liveBuildings: Record<BuildingType, BuildingConfig> = BUILDINGS,
-  era: HumanEra = HUMAN_ERAS[0]
+  era: HumanEra = HUMAN_ERAS[0],
+  civMeta?: CivilizationMeta
 ): Promise<{ goal: AIGoal; provenance: LlmProvenance } | null> => {
   const counts: Record<string, number> = {};
   grid.flat().forEach((tile) => {
@@ -234,7 +242,8 @@ export const generateCityGoal = async (
     Current World Stats:
     Day: ${stats.day}
     Money: $${stats.money}
-    Population: ${stats.population}
+    Total Civilization Population: ${stats.population} (started from ONLY 4 Founders who recreate humanity by having babes that grow up and spawn their own orbiting worlds)
+    ${civMeta ? `Lineage Breakdown: ${civMeta.founders} Founders, ${civMeta.babies} Babes, ${civMeta.adults} Grown Offspring, ${civMeta.worlds} Spawned Daughter Worlds` : ""}
     Buildings: ${JSON.stringify(counts)}
     Building Costs/Stats: ${JSON.stringify(
       Object.values(liveBuildings)
@@ -247,8 +256,9 @@ export const generateCityGoal = async (
     llmConfig,
     systemPrompt:
       "You are the Humane Civilization Advisor guiding humanity on a 3D planet from the Stone Age until the Present Day. " +
-      "Generate a short, inspiring, achievable HUMANE goal appropriate for the current Human Era (e.g., shelter & hearths in Stone Age, shared harvests & trails in Agricultural Age, civic commons & parks in Classical/Industrial eras, sustainable global equity in Present Day). " +
-      "Keep targetValue realistic and achievable soon relative to current stats (if building_count, targetValue = current count + 2 to 4; if population, slightly above current population; if money, moderately above current money). " +
+      "Civilization starts with only 4 Founders who recreate humanity by having babes (new agents) that grow up and spawn their own orbiting daughter worlds. " +
+      "Generate a short, inspiring, achievable HUMANE goal appropriate for the current Human Era (shelter & hearths for the 4 Founders and their babes in Stone Age, shared harvests & trails in Agricultural Age, growing families & sister worlds in later eras). " +
+      "Keep targetValue realistic and achievable soon relative to current stats (if building_count, targetValue = current count + 2 to 4; if population, targetValue = current population + 4 to 12; if money, moderately above current money). " +
       "Always use canonical BuildingType enum values (Residential, Commercial, Industrial, Park, Road) for buildingType, while using the era's evocative building names in description. Return JSON only.",
     userPrompt: context,
     responseSchema: goalSchema,
@@ -301,14 +311,18 @@ export const generateNewsEvent = async (
   stats: CityStats,
   recentAction: string | null,
   llmConfig: LlmConfigSelection,
-  era: HumanEra = HUMAN_ERAS[0]
+  era: HumanEra = HUMAN_ERAS[0],
+  civMeta?: CivilizationMeta
 ): Promise<{ news: NewsItem; provenance: LlmProvenance } | null> => {
-  const context = `Era: ${era.name} (${era.period}) - World Stats - Pop: ${stats.population}, Money: ${stats.money}, Day: ${stats.day}. ${recentAction ? `Recent Action: ${recentAction}` : ""}`;
+  const lineage = civMeta
+    ? ` (${civMeta.founders} Founders, ${civMeta.babies} Babes, ${civMeta.adults} Adults, ${civMeta.worlds} Spawned Worlds)`
+    : "";
+  const context = `Era: ${era.name} (${era.period}) - World Stats - Pop: ${stats.population}${lineage}, Money: ${stats.money}, Day: ${stats.day}. ${recentAction ? `Recent Action: ${recentAction}` : ""}`;
 
   const { data, provenance } = await callUnifiedLlm<{ text: string; type: "positive" | "negative" | "neutral" }>({
     llmConfig,
     systemPrompt:
-      "Generate a very short, warm, witty world-chronicle headline based on humanity's current era and stats on the planet. Return JSON only.",
+      "Generate a very short, warm, witty world-chronicle headline based on humanity's current era, the 4 Founders, their newborn babes, and any spawned sister worlds. Return JSON only.",
     userPrompt: context,
     responseSchema: newsSchema,
     temperature: 0.9,
@@ -382,7 +396,8 @@ export const decideAutonomousPlan = async (
   currentGoal: AIGoal | null,
   llmConfig: LlmConfigSelection,
   liveBuildings: Record<BuildingType, BuildingConfig> = BUILDINGS,
-  era: HumanEra = HUMAN_ERAS[0]
+  era: HumanEra = HUMAN_ERAS[0],
+  civMeta?: CivilizationMeta
 ): Promise<{ plan: AutonomousPlan; provenance: LlmProvenance } | null> => {
   const counts: Record<string, number> = {};
   const emptyTiles: { x: number; y: number }[] = [];
@@ -414,7 +429,7 @@ export const decideAutonomousPlan = async (
     Humane Focus: ${era.humaneFocus}
     Day: ${stats.day}
     Treasury: $${stats.money}
-    Population: ${stats.population}
+    Population: ${stats.population}${civMeta ? ` (${civMeta.founders} Founders, ${civMeta.babies} Babes, ${civMeta.adults} Grown, ${civMeta.worlds} Spawned Worlds)` : ""}
     Building Counts: ${JSON.stringify(counts)}
     Active Humane Goal: ${
       currentGoal
@@ -428,7 +443,7 @@ export const decideAutonomousPlan = async (
   const { data, provenance } = await callUnifiedLlm<AutonomousPlan>({
     llmConfig,
     systemPrompt:
-      "You are the Autonomous World Steward guiding human civilization on a 3D globe from the Stone Age to the Present Day. Plan the next 3 to 5 distinct building actions that fit within the current treasury budget to fulfill the active Humane Goal while balancing shelter, parks, roads, and prosperity. Use distinct (x, y) coordinates from Available Empty World Sectors for each 'build' action. Return JSON only.",
+      "You are the Autonomous World Steward guiding humanity on a 3D globe from the Stone Age to the Present Day, starting from just 4 Founders who recreate civilization by raising babes that spawn their own worlds. Plan the next 3 to 5 distinct building actions that fit within the current treasury budget to shelter the founders, nurture babes, and fulfill the active Humane Goal. Use distinct (x, y) coordinates from Available Empty World Sectors for each 'build' action. Return JSON only.",
     userPrompt: context,
     responseSchema: autonomousPlanSchema,
     temperature: 0.6,
