@@ -9,6 +9,7 @@ import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import { completeWithLlmChain, getLlmStatusSnapshot } from "./server/llmRouter";
 import { getGenomeSnapshot, evolveGenome, resetGenome } from "./server/genome";
+import { getGithubSyncStatus } from "./server/githubSync";
 import {
   listEditableFiles,
   readWorkspaceFile,
@@ -315,6 +316,25 @@ async function startServer() {
     } catch (error: any) {
       console.error("[Backend] /api/code/github/sync error:", error);
       return res.status(500).json({ error: error?.message || "Failed to sync files to GitHub." });
+    }
+  });
+
+  app.post("/api/code/github/config", async (req, res): Promise<any> => {
+    try {
+      const { token, repo, branch } = req.body || {};
+      if (typeof token === "string") {
+        process.env.GITHUB_TOKEN = token.trim();
+      }
+      if (typeof repo === "string" && repo.trim()) {
+        process.env.GITHUB_REPO = repo.trim();
+      }
+      if (typeof branch === "string" && branch.trim()) {
+        process.env.GITHUB_BRANCH = branch.trim();
+      }
+      return res.json({ success: true, status: getGithubSyncStatus() });
+    } catch (error: any) {
+      console.error("[Backend] /api/code/github/config error:", error);
+      return res.status(500).json({ error: error?.message || "Failed to update GitHub config." });
     }
   });
 

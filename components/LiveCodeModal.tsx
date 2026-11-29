@@ -42,6 +42,35 @@ const LiveCodeModal: React.FC<LiveCodeModalProps> = ({
   const [statusMessage, setStatusMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [activeTab, setActiveTab] = useState<'editor' | 'ledger'>('editor');
 
+  const [ghTokenInput, setGhTokenInput] = useState('');
+  const [ghRepoInput, setGhRepoInput] = useState(codeSnapshot?.github?.repo || 'craighckby-stack/City-game');
+  const [ghBranchInput, setGhBranchInput] = useState(codeSnapshot?.github?.branch || 'main');
+  const [savingGhConfig, setSavingGhConfig] = useState(false);
+
+  const handleSaveGhConfig = async () => {
+    setSavingGhConfig(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch('/api/code/github/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: ghTokenInput, repo: ghRepoInput, branch: ghBranchInput }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setStatusMessage({ type: 'ok', text: 'GitHub Token & Settings saved successfully! Auto-Push is now active.' });
+        setGhTokenInput('');
+        await onRefreshCodeStatus();
+      } else {
+        setStatusMessage({ type: 'err', text: data.error || 'Failed to save GitHub config' });
+      }
+    } catch (err: any) {
+      setStatusMessage({ type: 'err', text: err?.message || 'Network error saving GitHub config' });
+    } finally {
+      setSavingGhConfig(false);
+    }
+  };
+
   const loadFilesList = useCallback(async () => {
     try {
       const res = await fetch('/api/code/files');
@@ -351,6 +380,60 @@ const LiveCodeModal: React.FC<LiveCodeModalProps> = ({
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto p-4 space-y-4 font-mono text-xs">
+            {/* GitHub Token Config Card */}
+            <div className="bg-slate-950 border border-cyan-500/50 rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-cyan-300 font-bold uppercase tracking-wider flex items-center gap-2">
+                  <span>GitHub Personal Access Token &amp; Sync Settings</span>
+                  <span className={`text-[10px] px-2 py-0.5 rounded border ${gh?.configured ? 'bg-emerald-950 border-emerald-600 text-emerald-300' : 'bg-amber-950 border-amber-600 text-amber-300'}`}>
+                    {gh?.configured ? 'Auto-Push ACTIVE' : 'Token Not Set'}
+                  </span>
+                </h3>
+              </div>
+              <p className="text-[11px] text-slate-300">
+                Enter your GitHub Personal Access Token (<code className="text-cyan-200">ghp_...</code> or <code className="text-cyan-200">github_pat_...</code>) with repo scope to enable automatic commits of every live code mutation directly to your GitHub repository.
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[10px] text-slate-400 block mb-1">GitHub Token</label>
+                  <input
+                    type="password"
+                    placeholder={gh?.configured ? '•••••••••••••••• (configured)' : 'ghp_xxxxxxxxxxxx'}
+                    value={ghTokenInput}
+                    onChange={(e) => setGhTokenInput(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-slate-400 block mb-1">Repository (owner/repo)</label>
+                  <input
+                    type="text"
+                    value={ghRepoInput}
+                    onChange={(e) => setGhRepoInput(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-slate-400 block mb-1">Branch</label>
+                  <input
+                    type="text"
+                    value={ghBranchInput}
+                    onChange={(e) => setGhBranchInput(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end pt-1">
+                <button
+                  onClick={handleSaveGhConfig}
+                  disabled={savingGhConfig || !ghTokenInput.trim()}
+                  className="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-xs font-bold uppercase tracking-wider text-white shadow"
+                >
+                  {savingGhConfig ? 'Saving Token...' : 'Save Token & Enable Auto-Push'}
+                </button>
+              </div>
+            </div>
+
             <div>
               <h3 className="text-cyan-300 font-bold uppercase tracking-wider mb-2">
                 Applied Live Code Mutations ({codeSnapshot?.ledger.length ?? 0})
