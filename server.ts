@@ -9,6 +9,15 @@ import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import { completeWithLlmChain, getLlmStatusSnapshot } from "./server/llmRouter";
 import { getGenomeSnapshot, evolveGenome, resetGenome } from "./server/genome";
+import {
+  listEditableFiles,
+  readWorkspaceFile,
+  writeWorkspaceFile,
+  getCodeMutatorSnapshot,
+  evolveCodeLive,
+  revertCodeMutation,
+  syncWorkspaceFilesToGithub,
+} from "./server/codeMutator";
 
 class BoundedMap<K, V> extends Map<K, V> {
   maxEntries: number;
@@ -218,6 +227,97 @@ async function startServer() {
     res.json(resetGenome());
   });
 
+  // --- Live Code Mutator: unrestricted file-level self-modification endpoints ---
+  app.get("/api/code/files", (_req, res) => {
+    res.json({ files: listEditableFiles() });
+  });
+
+  app.get("/api/code/file", (req, res): any => {
+    const filePath = typeof req.query.path === "string" ? req.query.path : "";
+    const file = readWorkspaceFile(filePath);
+    if (!file) {
+      return res.status(404).json({ error: "File not found or not editable." });
+    }
+    return res.json(file);
+  });
+
+  app.post("/api/code/file", async (req, res): Promise<any> => {
+    try {
+      const b = req.body || {};
+      const result = await writeWorkspaceFile({
+        path: String(b.path || ""),
+        content: typeof b.content === "string" ? b.content : "",
+        verify: b.verify !== false,
+        reasoning: typeof b.reasoning === "string" ? b.reasoning : undefined,
+      });
+      return res.status(result.applied ? 200 : 400).json(result);
+    } catch (error: any) {
+      console.error("[Backend] /api/code/file error:", error);
+      return res.status(500).json({ error: error?.message || "Failed to write file." });
+    }
+  });
+
+  app.get("/api/code/status", (_req, res) => {
+    res.json(getCodeMutatorSnapshot());
+  });
+
+  app.post("/api/code/evolve", async (req, res): Promise<any> => {
+    try {
+      const b = req.body || {};
+      const result = await evolveCodeLive({
+        stats: {
+          day: Number(b.day) || 1,
+          money: Number(b.money) || 0,
+          population: Number(b.population) || 0,
+        },
+        eraName: typeof b.eraName === "string" ? b.eraName : undefined,
+        buildingCounts:
+          b.buildingCounts && typeof b.buildingCounts === "object" && !Array.isArray(b.buildingCounts)
+            ? b.buildingCounts
+            : {},
+        targetFiles: Array.isArray(b.targetFiles) ? b.targetFiles.map(String) : undefined,
+        instruction: typeof b.instruction === "string" ? b.instruction : undefined,
+        skipVerify: Boolean(b.skipVerify),
+        provider: typeof b.provider === "string" ? b.provider : undefined,
+        nvidiaModel: typeof b.nvidiaModel === "string" ? b.nvidiaModel : undefined,
+        geminiModel: typeof b.geminiModel === "string" ? b.geminiModel : undefined,
+      });
+      return res.json(result);
+    } catch (error: any) {
+      console.error("[Backend] /api/code/evolve error:", error);
+      return res.status(500).json({ error: error?.message || "Live code evolution failed." });
+    }
+  });
+
+  app.post("/api/code/revert", async (req, res): Promise<any> => {
+    try {
+      const run = req.body?.run !== undefined ? Number(req.body.run) : undefined;
+      const result = await revertCodeMutation(Number.isFinite(run) ? run : undefined);
+      return res.status(result.reverted ? 200 : 400).json(result);
+    } catch (error: any) {
+      console.error("[Backend] /api/code/revert error:", error);
+      return res.status(500).json({ error: error?.message || "Failed to revert code mutation." });
+    }
+  });
+
+  app.post("/api/code/github/sync", async (req, res): Promise<any> => {
+    try {
+      const b = req.body || {};
+      const result = await syncWorkspaceFilesToGithub({
+        path: typeof b.path === "string" ? b.path : undefined,
+        paths: Array.isArray(b.paths) ? b.paths.map(String) : undefined,
+        message: typeof b.message === "string" ? b.message : undefined,
+      });
+      if (result.skipped) {
+        return res.status(503).json(result);
+      }
+      return res.status(result.synced ? 200 : 400).json(result);
+    } catch (error: any) {
+      console.error("[Backend] /api/code/github/sync error:", error);
+      return res.status(500).json({ error: error?.message || "Failed to sync files to GitHub." });
+    }
+  });
+
   app.post("/api/llm/generate", async (req, res): Promise<any> => {
     try {
       const { provider, nvidiaModel, geminiModel, systemPrompt, userPrompt, responseSchema, temperature } = req.body || {};
@@ -238,6 +338,8 @@ async function startServer() {
       const errResult = result as { ok: false; status: number; error: string; retryAfterSeconds?: number };
       if (errResult.status === 429) {
         console.warn(`[Backend] /api/llm/generate rate limited (429): ${errResult.error}`);
+      } else if (errResult.status === 503) {
+        console.warn(`[Backend] /api/llm/generate unavailable (503): ${errResult.error}`);
       } else {
         console.error(`[Backend] /api/llm/generate error (${errResult.status}):`, errResult.error);
       }
@@ -477,12 +579,18 @@ async function startServer() {
     res.status(404).json({ error: "Video download is not enabled for this applet." });
   });
 
+  let viteServer: Awaited<ReturnType<typeof createViteServer>> | null = null;
+
   if (process.env.NODE_ENV !== "production") {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
+    viteServer = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: "spa",
     });
-    app.use(vite.middlewares);
+    app.use(viteServer.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(["/server.cjs", "/server.cjs.map"], (_req: any, res: any) => res.status(404).end());
@@ -492,9 +600,31 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const httpServer = app.listen(PORT, "0.0.0.0", () => {
     console.log(`[Backend] Server running on http://localhost:${PORT}`);
   });
+
+  httpServer.on("error", (err: NodeJS.ErrnoException) => {
+    if (err.code === "EADDRINUSE") {
+      console.error(`[Backend] Port ${PORT} is already in use.`);
+      process.exit(1);
+    }
+    console.error("[Backend] HTTP server error:", err);
+    process.exit(1);
+  });
+
+  const shutdown = async () => {
+    try {
+      await viteServer?.close();
+    } catch {}
+    httpServer.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 1500).unref();
+  };
+
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
 }
 
 startServer();

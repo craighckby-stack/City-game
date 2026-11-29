@@ -23,5 +23,7 @@ dist-ssr
 *.sln
 *.sw?
 
-# Genome Loop runtime state (mutated rules persist here)
+# Genome Loop & Live Code Mutator runtime state
 genome-state.json
+code-mutations.json
+.code-backups/

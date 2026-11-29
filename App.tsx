@@ -19,8 +19,10 @@ import {
   GenomeMutation,
   GenomeMutationEntry,
   GenomeSnapshot,
+  WorldRules,
+  CodeMutatorSnapshot,
 } from './types';
-import { GRID_SIZE, BUILDINGS, TICK_RATE_MS, INITIAL_MONEY } from './constants';
+import { GRID_SIZE, BUILDINGS, TICK_RATE_MS, INITIAL_MONEY, DEFAULT_WORLD_RULES, HUMAN_ERAS } from './constants';
 import IsoMap from './components/IsoMap';
 import UIOverlay from './components/UIOverlay';
 import StartScreen from './components/StartScreen';
@@ -34,6 +36,39 @@ import {
   fetchLlmStatus,
   LlmConfigSelection,
 } from './services/geminiService';
+
+class SceneErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('[3D Scene Error]', error);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950 text-white p-6 text-center z-0">
+          <p className="text-sm font-bold text-amber-300 mb-2">3D Planet Renderer Hit an Error</p>
+          <p className="text-xs text-slate-300 mb-4 max-w-md font-mono break-words">{this.state.error.message}</p>
+          <button
+            onClick={() => this.setState({ error: null })}
+            className="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-bold uppercase tracking-wider"
+          >
+            Reload 3D World
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 // Initialize empty grid with island shape generation for 3D visual interest
 const createInitialGrid = (): Grid => {
@@ -65,40 +100,130 @@ const mergeGenomeIntoBuildings = (
     const cost = genome[`buildings.${t}.cost`];
     const popGen = genome[`buildings.${t}.popGen`];
     const incomeGen = genome[`buildings.${t}.incomeGen`];
+    const nextPop = typeof popGen === 'number' ? popGen : out[t].popGen;
+    const nextInc = typeof incomeGen === 'number' ? incomeGen : out[t].incomeGen;
+    const descParts: string[] = [];
+    if (nextPop > 0) descParts.push(`+${nextPop} Pop/day`);
+    if (nextInc > 0) descParts.push(`+$${nextInc}/day`);
     out[t] = {
       ...out[t],
       cost: typeof cost === 'number' ? cost : out[t].cost,
-      popGen: typeof popGen === 'number' ? popGen : out[t].popGen,
-      incomeGen: typeof incomeGen === 'number' ? incomeGen : out[t].incomeGen,
+      popGen: nextPop,
+      incomeGen: nextInc,
+      description: t !== BuildingType.None && t !== BuildingType.Road && descParts.length > 0
+        ? descParts.join(' · ')
+        : out[t].description,
     };
   });
   return out;
 };
 
+const ARCH_STYLE_LABELS = ['Classic', 'Sci-Fi Domes', 'Crystal Pyramids', 'Floating Islands'];
+const CITIZEN_SHAPE_LABELS = ['Blocky', 'Orbs', 'Cones'];
+
+const getWorldVal = (genome: Record<string, number>, key: keyof WorldRules): number => {
+  const v = genome[`world.${key}`];
+  return typeof v === 'number' ? v : DEFAULT_WORLD_RULES[key];
+};
+
+const mergeGenomeIntoWorldRules = (genome: Record<string, number>): WorldRules => ({
+  tickRateMs: getWorldVal(genome, 'tickRateMs'),
+  maxPopPerHouse: getWorldVal(genome, 'maxPopPerHouse'),
+  taxPerPop: getWorldVal(genome, 'taxPerPop'),
+  buildingScale: getWorldVal(genome, 'buildingScale'),
+  buildingTwist: getWorldVal(genome, 'buildingTwist'),
+  archStyle: getWorldVal(genome, 'archStyle'),
+  sunHour: getWorldVal(genome, 'sunHour'),
+  biomeHue: getWorldVal(genome, 'biomeHue'),
+  buildingHue: getWorldVal(genome, 'buildingHue'),
+  neonGlow: getWorldVal(genome, 'neonGlow'),
+  terrainRelief: getWorldVal(genome, 'terrainRelief'),
+  citizenScale: getWorldVal(genome, 'citizenScale'),
+  citizenSpeed: getWorldVal(genome, 'citizenSpeed'),
+  citizenShape: getWorldVal(genome, 'citizenShape'),
+  carScale: getWorldVal(genome, 'carScale'),
+  birdScale: getWorldVal(genome, 'birdScale'),
+  cloudScale: getWorldVal(genome, 'cloudScale'),
+  densityBoost: getWorldVal(genome, 'densityBoost'),
+});
+
 // "buildings.Industrial.cost" -> "Industrial cost 400->350"
 const formatGenomeMutation = (m: GenomeMutation): string => {
-  const [, building, field] = m.key.split('.');
+  const parts = m.key.split('.');
+  if (parts[0] === 'world') {
+    if (parts[1] === 'archStyle') {
+      return `archStyle ${ARCH_STYLE_LABELS[m.from] ?? m.from}\u2192${ARCH_STYLE_LABELS[m.to] ?? m.to}`;
+    }
+    if (parts[1] === 'citizenShape') {
+      return `citizenShape ${CITIZEN_SHAPE_LABELS[m.from] ?? m.from}\u2192${CITIZEN_SHAPE_LABELS[m.to] ?? m.to}`;
+    }
+    return `${parts[1]} ${m.from}\u2192${m.to}`;
+  }
+  const [, building, field] = parts;
   const fieldLabel = field === 'cost' ? 'cost' : field === 'popGen' ? 'pop/day' : 'income/day';
   return `${building} ${fieldLabel} ${m.from}\u2192${m.to}`;
 };
 
+const PERSIST_KEY = 'skymetropolis_live_state_v1';
+
+interface PersistedCityState {
+  gameStarted: boolean;
+  aiEnabled: boolean;
+  autonomousMode: boolean;
+  genomeMode: boolean;
+  codeLoopMode: boolean;
+  autoReloadCode: boolean;
+  providerMode: LlmProviderMode;
+  grid: Grid;
+  stats: CityStats;
+  eraIndex: number;
+  currentGoal: AIGoal | null;
+  newsFeed: NewsItem[];
+}
+
+const loadPersistedState = (): Partial<PersistedCityState> | null => {
+  try {
+    const raw = window.localStorage.getItem(PERSIST_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed as Partial<PersistedCityState>;
+  } catch {
+    return null;
+  }
+};
+
 function App() {
+  const savedInit = useRef<Partial<PersistedCityState> | null>(null);
+  if (savedInit.current === null && typeof window !== 'undefined') {
+    savedInit.current = loadPersistedState() || {};
+  }
+  const initial = savedInit.current || {};
+
   // --- Game State ---
-  const [gameStarted, setGameStarted] = useState(false);
-  const [aiEnabled, setAiEnabled] = useState(true);
-  const [autonomousMode, setAutonomousMode] = useState(true);
+  const [gameStarted, setGameStarted] = useState<boolean>(Boolean(initial.gameStarted));
+  const [aiEnabled, setAiEnabled] = useState<boolean>(initial.aiEnabled ?? true);
+  const [autonomousMode, setAutonomousMode] = useState<boolean>(initial.autonomousMode ?? true);
   const [lastAiThought, setLastAiThought] = useState<string | null>(null);
 
-  const [grid, setGrid] = useState<Grid>(createInitialGrid);
-  const [stats, setStats] = useState<CityStats>({ money: INITIAL_MONEY, population: 0, day: 1 });
+  const [grid, setGrid] = useState<Grid>(() =>
+    Array.isArray(initial.grid) && initial.grid.length === GRID_SIZE ? initial.grid : createInitialGrid()
+  );
+  const [stats, setStats] = useState<CityStats>(() =>
+    initial.stats && typeof initial.stats.money === 'number'
+      ? initial.stats
+      : { money: INITIAL_MONEY, population: 0, day: 1 }
+  );
   const [selectedTool, setSelectedTool] = useState<BuildingType>(BuildingType.Road);
   
   // --- AI State ---
-  const [currentGoal, setCurrentGoal] = useState<AIGoal | null>(null);
+  const [currentGoal, setCurrentGoal] = useState<AIGoal | null>(initial.currentGoal ?? null);
   const [isGeneratingGoal, setIsGeneratingGoal] = useState(false);
-  const [newsFeed, setNewsFeed] = useState<NewsItem[]>([]);
+  const [newsFeed, setNewsFeed] = useState<NewsItem[]>(() =>
+    Array.isArray(initial.newsFeed) ? initial.newsFeed.slice(-15) : []
+  );
   const [aiError, setAiError] = useState<AIErrorState | null>(null);
-  const [providerMode, setProviderMode] = useState<LlmProviderMode>('auto');
+  const [providerMode, setProviderMode] = useState<LlmProviderMode>(initial.providerMode ?? 'auto');
   const [nvidiaModel, setNvidiaModel] = useState<string>('nvidia/nemotron-3.5-bolt-e4b');
   const [geminiModel, setGeminiModel] = useState<string>('gemini-3-flash-preview');
   const [llmStatus, setLlmStatus] = useState<LlmStatusSnapshot | null>(null);
@@ -107,8 +232,20 @@ function App() {
 
   // --- Genome Loop State (live rules mutated by the loop) ---
   const [liveBuildings, setLiveBuildings] = useState<Record<BuildingType, BuildingConfig>>(BUILDINGS);
-  const [genomeMode, setGenomeMode] = useState(true);
+  const [worldRules, setWorldRules] = useState<WorldRules>(DEFAULT_WORLD_RULES);
+  const [genomeMode, setGenomeMode] = useState<boolean>(initial.genomeMode ?? true);
   const [lastGenome, setLastGenome] = useState<GenomeMutationEntry | null>(null);
+  const [isEvolvingGenome, setIsEvolvingGenome] = useState(false);
+  const [eraIndex, setEraIndex] = useState<number>(
+    typeof initial.eraIndex === 'number' ? Math.max(0, Math.min(HUMAN_ERAS.length - 1, initial.eraIndex)) : 0
+  );
+
+  // --- Live Code Mutator State (unrestricted file-level self-modification) ---
+  const [codeLoopMode, setCodeLoopMode] = useState<boolean>(initial.codeLoopMode ?? true);
+  const [autoReloadCode, setAutoReloadCode] = useState<boolean>(initial.autoReloadCode ?? true);
+  const [codeSnapshot, setCodeSnapshot] = useState<CodeMutatorSnapshot | null>(null);
+  const [isMutatingCode, setIsMutatingCode] = useState(false);
+  const [pendingCodeReload, setPendingCodeReload] = useState<string | null>(null);
   
   // Refs for accessing state inside intervals without dependencies
   const gridRef = useRef(grid);
@@ -117,17 +254,23 @@ function App() {
   const aiEnabledRef = useRef(aiEnabled);
   const autonomousModeRef = useRef(autonomousMode);
   const llmConfigRef = useRef<LlmConfigSelection>({
-    provider: 'auto',
+    provider: providerMode,
     nvidiaModel: 'nvidia/nemotron-3.5-bolt-e4b',
     geminiModel: 'gemini-3-flash-preview',
   });
+  const llmStatusRef = useRef<LlmStatusSnapshot | null>(null);
   const isGeneratingGoalRef = useRef(false);
   const lastNewsFetchRef = useRef(0);
   const lastPlanFetchRef = useRef(0);
   const actionQueueRef = useRef<AutonomousAction[]>([]);
   const gameStartTimeRef = useRef(0);
   const liveBuildingsRef = useRef(liveBuildings);
+  const worldRulesRef = useRef(worldRules);
   const genomeModeRef = useRef(genomeMode);
+  const codeLoopModeRef = useRef(codeLoopMode);
+  const autoReloadCodeRef = useRef(autoReloadCode);
+  const eraIndexRef = useRef(eraIndex);
+  const newsFeedRef = useRef(newsFeed);
 
   // Sync refs
   useEffect(() => { gridRef.current = grid; }, [grid]);
@@ -136,14 +279,64 @@ function App() {
   useEffect(() => { aiEnabledRef.current = aiEnabled; }, [aiEnabled]);
   useEffect(() => { autonomousModeRef.current = autonomousMode; }, [autonomousMode]);
   useEffect(() => { liveBuildingsRef.current = liveBuildings; }, [liveBuildings]);
+  useEffect(() => { worldRulesRef.current = worldRules; }, [worldRules]);
   useEffect(() => { genomeModeRef.current = genomeMode; }, [genomeMode]);
+  useEffect(() => { codeLoopModeRef.current = codeLoopMode; }, [codeLoopMode]);
+  useEffect(() => { autoReloadCodeRef.current = autoReloadCode; }, [autoReloadCode]);
+  useEffect(() => { eraIndexRef.current = eraIndex; }, [eraIndex]);
+  useEffect(() => { newsFeedRef.current = newsFeed; }, [newsFeed]);
+  useEffect(() => { llmStatusRef.current = llmStatus; }, [llmStatus]);
   useEffect(() => {
     llmConfigRef.current = { provider: providerMode, nvidiaModel, geminiModel };
   }, [providerMode, nvidiaModel, geminiModel]);
 
+  const persistNow = useCallback(() => {
+    try {
+      const payload: PersistedCityState = {
+        gameStarted,
+        aiEnabled: aiEnabledRef.current,
+        autonomousMode: autonomousModeRef.current,
+        genomeMode: genomeModeRef.current,
+        codeLoopMode: codeLoopModeRef.current,
+        autoReloadCode: autoReloadCodeRef.current,
+        providerMode: llmConfigRef.current.provider,
+        grid: gridRef.current,
+        stats: statsRef.current,
+        eraIndex: eraIndexRef.current,
+        currentGoal: goalRef.current,
+        newsFeed: newsFeedRef.current.slice(-15),
+      };
+      window.localStorage.setItem(PERSIST_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [gameStarted]);
+
+  useEffect(() => {
+    if (!gameStarted) return;
+    persistNow();
+  }, [gameStarted, grid, stats, eraIndex, currentGoal, aiEnabled, autonomousMode, genomeMode, codeLoopMode, autoReloadCode, providerMode, persistNow]);
+
+  const isSelectedProviderConfigured = useCallback(
+    (provider: LlmProviderMode, status: LlmStatusSnapshot | null): boolean => {
+      if (!status) return true; // unknown yet; allow probe
+      if (provider === 'nvidia') return status.nvidia.configured && !status.nvidia.disabled;
+      if (provider === 'gemini') return status.gemini.configured && !status.gemini.disabled;
+      return (
+        (status.nvidia.configured && !status.nvidia.disabled) ||
+        (status.gemini.configured && !status.gemini.disabled)
+      );
+    },
+    []
+  );
+
   const refreshLlmStatus = useCallback(async () => {
     const status = await fetchLlmStatus();
-    if (status) setLlmStatus(status);
+    if (status) {
+      llmStatusRef.current = status;
+      setLlmStatus(status);
+    }
+    return status;
   }, []);
 
   useEffect(() => {
@@ -154,9 +347,7 @@ function App() {
     setProviderMode(mode);
     llmConfigRef.current = { ...llmConfigRef.current, provider: mode };
     clearRateLimitCooldown();
-    if (mode === 'nvidia') {
-      setAiError(null);
-    }
+    setAiError(null);
     refreshLlmStatus();
   }, [refreshLlmStatus]);
 
@@ -202,6 +393,7 @@ function App() {
       if (!res.ok) return;
       const snap = (await res.json()) as GenomeSnapshot;
       setLiveBuildings(mergeGenomeIntoBuildings(snap.genome));
+      setWorldRules(mergeGenomeIntoWorldRules(snap.genome));
       const last = snap.ledger[snap.ledger.length - 1];
       if (last) setLastGenome(last);
     } catch {
@@ -213,8 +405,9 @@ function App() {
     refreshGenome();
   }, [refreshGenome]);
 
-  const runGenomeCycle = useCallback(async () => {
-    if (!genomeModeRef.current) return;
+  const runGenomeCycle = useCallback(async (force = false) => {
+    if (!force && !genomeModeRef.current) return;
+    setIsEvolvingGenome(true);
     try {
       const counts: Record<string, number> = {};
       gridRef.current.flat().forEach(tile => {
@@ -242,91 +435,300 @@ function App() {
       if (data?.applied && data.entry) {
         const entry = data.entry as GenomeMutationEntry;
         setLiveBuildings(mergeGenomeIntoBuildings(data.snapshot.genome));
+        setWorldRules(mergeGenomeIntoWorldRules(data.snapshot.genome));
         setLastGenome(entry);
         addNewsItem({
           id: Date.now().toString() + Math.random(),
           text: `GENOME #${entry.run} (${entry.leg}): ${entry.mutations.map(formatGenomeMutation).join(', ')}. ${entry.reasoning}`,
           type: 'neutral',
         });
+      } else if (force && data?.message) {
+        addNewsItem({
+          id: Date.now().toString() + Math.random(),
+          text: `GENOME: ${data.message}`,
+          type: 'neutral',
+        });
       }
     } catch {
       // Genome errors are non-fatal - the game keeps running on current rules.
+    } finally {
+      setIsEvolvingGenome(false);
     }
   }, [addNewsItem]);
+
+  const handleEvolveNow = useCallback(() => {
+    runGenomeCycle(true);
+  }, [runGenomeCycle]);
 
   useEffect(() => {
     if (!gameStarted || !genomeMode) return;
     const warmup = setTimeout(() => { runGenomeCycle(); }, 6000);
-    const timer = setInterval(() => { runGenomeCycle(); }, 45000);
+    const timer = setInterval(() => { runGenomeCycle(); }, 30000);
     return () => { clearTimeout(warmup); clearInterval(timer); };
   }, [gameStarted, genomeMode, runGenomeCycle]);
 
-  const fetchNewGoal = useCallback(async () => {
+  // --- Live Code Mutator (unrestricted live file self-modification) ---
+
+  const refreshCodeStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/code/status');
+      if (!res.ok) return;
+      const snap = (await res.json()) as CodeMutatorSnapshot;
+      setCodeSnapshot(snap);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshCodeStatus();
+  }, [refreshCodeStatus]);
+
+  const scheduleClientReload = useCallback((files: string[]) => {
+    persistNow();
+    setPendingCodeReload(files.join(', '));
+    if (autoReloadCodeRef.current) {
+      setTimeout(() => {
+        persistNow();
+        window.location.reload();
+      }, 1600);
+    }
+  }, [persistNow]);
+
+  const runCodeEvolutionCycle = useCallback(async (opts?: {
+    force?: boolean;
+    instruction?: string;
+    targetFiles?: string[];
+    skipVerify?: boolean;
+  }) => {
+    if (!opts?.force && !codeLoopModeRef.current) return;
+    setIsMutatingCode(true);
+    try {
+      const counts: Record<string, number> = {};
+      gridRef.current.flat().forEach(tile => {
+        if (tile.buildingType !== BuildingType.None) {
+          counts[tile.buildingType] = (counts[tile.buildingType] || 0) + 1;
+        }
+      });
+
+      const era = HUMAN_ERAS[eraIndexRef.current] || HUMAN_ERAS[0];
+      const res = await fetch('/api/code/evolve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          day: statsRef.current.day,
+          money: statsRef.current.money,
+          population: statsRef.current.population,
+          eraName: era.name,
+          buildingCounts: counts,
+          targetFiles: opts?.targetFiles,
+          instruction: opts?.instruction,
+          skipVerify: Boolean(opts?.skipVerify),
+          provider: llmConfigRef.current.provider,
+          nvidiaModel: llmConfigRef.current.nvidiaModel,
+          geminiModel: llmConfigRef.current.geminiModel,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (data?.snapshot) setCodeSnapshot(data.snapshot);
+
+      if (data?.applied && data.entry) {
+        const ghTag = data.entry.githubCommitSha
+          ? ` → main (${String(data.entry.githubCommitSha).slice(0, 7)})`
+          : data.entry.githubSyncError
+            ? ` (GH sync skipped: ${data.entry.githubSyncError.slice(0, 60)})`
+            : '';
+        addNewsItem({
+          id: Date.now().toString() + Math.random(),
+          text: `CODE #${data.entry.run} [${data.entry.files.join(', ')}]${ghTag}: ${data.entry.reasoning}`,
+          type: 'positive',
+        });
+        if (data.clientReloadRecommended) {
+          scheduleClientReload(data.entry.files);
+        }
+      } else if (data?.scar) {
+        addNewsItem({
+          id: Date.now().toString() + Math.random(),
+          text: `CODE SCAR #${data.scar.run} [${data.scar.files.join(', ')}]: rolled back (${data.scar.error.slice(0, 90)})`,
+          type: 'negative',
+        });
+      } else if (opts?.force && data?.message) {
+        addNewsItem({
+          id: Date.now().toString() + Math.random(),
+          text: `CODE MUTATOR: ${data.message}`,
+          type: 'neutral',
+        });
+      }
+      return data;
+    } catch {
+      return null;
+    } finally {
+      setIsMutatingCode(false);
+    }
+  }, [addNewsItem, scheduleClientReload]);
+
+  const handleMutateCodeNow = useCallback(() => {
+    runCodeEvolutionCycle({ force: true });
+  }, [runCodeEvolutionCycle]);
+
+  const handleRevertCodeMutation = useCallback(async (run?: number) => {
+    try {
+      const res = await fetch('/api/code/revert', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(run ? { run } : {}),
+      });
+      const data = await res.json().catch(() => null);
+      if (data?.snapshot) setCodeSnapshot(data.snapshot);
+      if (data?.reverted) {
+        const ghTag = data.github?.synced && data.github?.sha ? ` → main (${String(data.github.sha).slice(0, 7)})` : '';
+        addNewsItem({
+          id: Date.now().toString() + Math.random(),
+          text: `CODE REVERT #${data.run}${ghTag}: restored previous file snapshot.`,
+          type: 'neutral',
+        });
+        if (data.clientReloadRecommended) {
+          scheduleClientReload([`Revert #${data.run}`]);
+        }
+      }
+      return data;
+    } catch {
+      return null;
+    }
+  }, [addNewsItem, scheduleClientReload]);
+
+  const handleResetWorld = useCallback(() => {
+    try {
+      window.localStorage.removeItem(PERSIST_KEY);
+    } catch {}
+    setGrid(createInitialGrid());
+    setStats({ money: INITIAL_MONEY, population: 0, day: 1 });
+    setEraIndex(0);
+    setCurrentGoal(null);
+    setNewsFeed([]);
+    actionQueueRef.current = [];
+    setGameStarted(false);
+  }, []);
+
+  useEffect(() => {
+    if (!gameStarted || !codeLoopMode) return;
+    const warmup = setTimeout(() => { runCodeEvolutionCycle(); }, 16000);
+    const timer = setInterval(() => { runCodeEvolutionCycle(); }, 55000);
+    return () => { clearTimeout(warmup); clearInterval(timer); };
+  }, [gameStarted, codeLoopMode, runCodeEvolutionCycle]);
+
+  const buildEraFallbackGoal = useCallback((idx: number): AIGoal => {
+    const era = HUMAN_ERAS[idx] || HUMAN_ERAS[0];
+    const fb = era.fallbackGoal;
+    let targetValue = fb.targetValue;
+    if (fb.targetType === 'building_count' && fb.buildingType) {
+      const currentCount = gridRef.current.flat().filter(t => t.buildingType === fb.buildingType).length;
+      targetValue = Math.max(fb.targetValue, currentCount + 2);
+    } else if (fb.targetType === 'population') {
+      targetValue = Math.max(fb.targetValue, statsRef.current.population + 25);
+    } else if (fb.targetType === 'money') {
+      targetValue = Math.max(fb.targetValue, statsRef.current.money + 500);
+    }
+    return {
+      ...fb,
+      targetValue,
+      eraName: era.name,
+      humaneFocus: era.humaneFocus,
+      completed: false,
+    };
+  }, []);
+
+  const fetchNewGoal = useCallback(async (targetEraIdx?: number) => {
     if (isGeneratingGoalRef.current || !aiEnabledRef.current) return;
+    const activeEraIdx = typeof targetEraIdx === 'number' ? targetEraIdx : eraIndexRef.current;
+    const era = HUMAN_ERAS[activeEraIdx] || HUMAN_ERAS[0];
+
+    if (!isSelectedProviderConfigured(llmConfigRef.current.provider, llmStatusRef.current)) {
+      setCurrentGoal(buildEraFallbackGoal(activeEraIdx));
+      setAiError({
+        message: 'No LLM API key configured. Using curated Stone Age to Present Day humane goals. Add GEMINI_API_KEY or NVIDIA_API_KEY in Settings > Secrets for dynamic AI generation.',
+        isRateLimit: false,
+      });
+      return;
+    }
+
     if (llmConfigRef.current.provider !== 'nvidia') {
       const rateRem = getRateLimitRemainingSeconds();
       if (rateRem > 0) {
-        setTimeout(fetchNewGoal, (rateRem + 1) * 1000);
+        setCurrentGoal(buildEraFallbackGoal(activeEraIdx));
+        setTimeout(() => fetchNewGoal(activeEraIdx), (rateRem + 1) * 1000);
         return;
       }
     }
 
     isGeneratingGoalRef.current = true;
     setIsGeneratingGoal(true);
-    await new Promise(r => setTimeout(r, 400));
+    await new Promise(r => setTimeout(r, 300));
 
     try {
-      const res = await generateCityGoal(statsRef.current, gridRef.current, llmConfigRef.current);
+      const res = await generateCityGoal(statsRef.current, gridRef.current, llmConfigRef.current, liveBuildingsRef.current, era);
       if (res?.goal) {
         setCurrentGoal(res.goal);
         setLastProvenance(res.provenance);
         setAiError(null);
-      } else if (aiEnabledRef.current) {
-        setTimeout(fetchNewGoal, 15000);
+      } else {
+        setCurrentGoal(buildEraFallbackGoal(activeEraIdx));
       }
     } catch (err) {
+      setCurrentGoal(buildEraFallbackGoal(activeEraIdx));
       const retrySec = handleGeminiFailure(err);
-      if (aiEnabledRef.current) {
-        setTimeout(fetchNewGoal, (retrySec > 0 ? retrySec + 1 : 15) * 1000);
+      const isNotConfigured = err instanceof GeminiServiceError && err.status === 503;
+      if (isNotConfigured) {
+        refreshLlmStatus();
+      } else if (aiEnabledRef.current && retrySec > 0) {
+        setTimeout(() => fetchNewGoal(activeEraIdx), (retrySec + 1) * 1000);
       }
     } finally {
       isGeneratingGoalRef.current = false;
       setIsGeneratingGoal(false);
     }
-  }, [handleGeminiFailure]);
+  }, [buildEraFallbackGoal, handleGeminiFailure, isSelectedProviderConfigured, refreshLlmStatus]);
 
   const fetchNews = useCallback(async () => {
     const now = Date.now();
-    // Limit news generation to at most once every 45 seconds to stay well within free-tier RPM limits
     if (!aiEnabledRef.current) return;
+    if (!isSelectedProviderConfigured(llmConfigRef.current.provider, llmStatusRef.current)) return;
     if (llmConfigRef.current.provider !== 'nvidia' && getRateLimitRemainingSeconds() > 0) return;
     if (now - lastNewsFetchRef.current < 45000) return;
     if (Math.random() > 0.35) return;
 
     lastNewsFetchRef.current = now;
     try {
-      const res = await generateNewsEvent(statsRef.current, null, llmConfigRef.current);
+      const era = HUMAN_ERAS[eraIndexRef.current] || HUMAN_ERAS[0];
+      const res = await generateNewsEvent(statsRef.current, null, llmConfigRef.current, era);
       if (res?.news) {
         addNewsItem(res.news);
         setLastProvenance(res.provenance);
         setAiError(null);
       }
     } catch (err) {
+      if (err instanceof GeminiServiceError && err.status === 503) {
+        refreshLlmStatus();
+      }
       handleGeminiFailure(err);
     }
-  }, [addNewsItem, handleGeminiFailure]);
+  }, [addNewsItem, handleGeminiFailure, isSelectedProviderConfigured, refreshLlmStatus]);
 
 
   // --- Initial Setup ---
   useEffect(() => {
     if (!gameStarted) return;
 
-    addNewsItem({ id: Date.now().toString(), text: "Welcome to SkyMetropolis. Terrain generation complete.", type: 'positive' });
-    refreshLlmStatus();
-    
-    if (aiEnabled) {
-      fetchNewGoal();
+    const startEra = HUMAN_ERAS[eraIndexRef.current] || HUMAN_ERAS[0];
+    if (newsFeedRef.current.length === 0) {
+      addNewsItem({ id: Date.now().toString(), text: `Dawn of Humanity: ${startEra.name} (${startEra.period}) begins on a new world.`, type: 'positive' });
     }
+    (async () => {
+      await refreshLlmStatus();
+      if (aiEnabledRef.current && !goalRef.current) {
+        fetchNewGoal(eraIndexRef.current);
+      }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameStarted]);
 
@@ -350,9 +752,9 @@ function App() {
         }
       });
 
-      // Cap population growth by residential count just for some logic
+      // Cap population growth by residential count using live genome cap
       const resCount = buildingCounts[BuildingType.Residential] || 0;
-      const maxPop = resCount * 50; // 50 people per house max
+      const maxPop = resCount * worldRulesRef.current.maxPopPerHouse;
 
       // 2. Update Stats
       setStats(prev => {
@@ -360,8 +762,9 @@ function App() {
         if (newPop > maxPop) newPop = maxPop; // limit
         if (resCount === 0 && prev.population > 0) newPop = Math.max(0, prev.population - 5); // people leave if no homes
 
+        const civicTax = Math.round((newPop / 10) * worldRulesRef.current.taxPerPop);
         const newStats = {
-          money: prev.money + dailyIncome,
+          money: Math.max(0, prev.money + dailyIncome + civicTax),
           population: newPop,
           day: prev.day + 1,
         };
@@ -387,10 +790,10 @@ function App() {
       // 4. Trigger news
       fetchNews();
 
-    }, TICK_RATE_MS);
+    }, worldRules.tickRateMs);
 
     return () => clearInterval(intervalId);
-  }, [fetchNews, gameStarted]);
+  }, [fetchNews, gameStarted, worldRules.tickRateMs]);
 
 
   // --- Interaction Logic ---
@@ -446,9 +849,21 @@ function App() {
     const goal = goalRef.current;
     if (goal && goal.completed) {
       setStats(prev => ({ ...prev, money: prev.money + goal.reward }));
-      addNewsItem({id: Date.now().toString(), text: `Goal achieved! $${goal.reward} deposited to treasury.`, type: 'positive'});
+      const nextEraIdx = Math.min(HUMAN_ERAS.length - 1, eraIndexRef.current + 1);
+      const advanced = nextEraIdx > eraIndexRef.current;
+      eraIndexRef.current = nextEraIdx;
+      setEraIndex(nextEraIdx);
+
+      const nextEra = HUMAN_ERAS[nextEraIdx];
+      addNewsItem({
+        id: Date.now().toString(),
+        text: advanced
+          ? `Humane milestone achieved (+$${goal.reward})! Humanity advances to the ${nextEra.name} (${nextEra.period}).`
+          : `Humane milestone achieved! $${goal.reward} deposited to civic reserves.`,
+        type: 'positive',
+      });
       setCurrentGoal(null);
-      fetchNewGoal();
+      fetchNewGoal(nextEraIdx);
     }
   }, [addNewsItem, fetchNewGoal]);
 
@@ -465,10 +880,10 @@ function App() {
     }
 
     if (decision.action === 'build' && decision.x !== undefined && decision.y !== undefined && decision.buildingType) {
-      const x = decision.x;
-      const y = decision.y;
+      const x = Math.round(Number(decision.x));
+      const y = Math.round(Number(decision.y));
       const bType = decision.buildingType;
-      if (x >= 0 && x < GRID_SIZE && y >= 0 && y < GRID_SIZE) {
+      if (bType !== BuildingType.None && BUILDINGS[bType] && x >= 0 && x < GRID_SIZE && y >= 0 && y < GRID_SIZE) {
         const config = liveBuildingsRef.current[bType] || BUILDINGS[bType];
         if (config && currentGrid[y][x].buildingType === BuildingType.None && currentStats.money >= config.cost) {
           setStats(prev => ({ ...prev, money: prev.money - config.cost }));
@@ -526,13 +941,22 @@ function App() {
       }
 
       // 2. Need a new strategic plan from LLM: enforce cooldown & pacing (min 20s between plans, 4s after start)
+      if (!isSelectedProviderConfigured(llmConfigRef.current.provider, llmStatusRef.current)) {
+        setAiError({
+          message: 'No LLM API key configured. Add GEMINI_API_KEY or NVIDIA_API_KEY in Settings > Secrets to enable AI Advisor & Autopilot.',
+          isRateLimit: false,
+        });
+        return;
+      }
+
       const now = Date.now();
       if (now - gameStartTimeRef.current < 4000) return;
       if (llmConfigRef.current.provider !== 'nvidia' && getRateLimitRemainingSeconds() > 0) return;
       if (now - lastPlanFetchRef.current < 20000) return;
 
       lastPlanFetchRef.current = now;
-      const res = await decideAutonomousPlan(statsRef.current, gridRef.current, goalRef.current, llmConfigRef.current);
+      const era = HUMAN_ERAS[eraIndexRef.current] || HUMAN_ERAS[0];
+      const res = await decideAutonomousPlan(statsRef.current, gridRef.current, goalRef.current, llmConfigRef.current, liveBuildingsRef.current, era);
       setAiError(null);
 
       if (res?.plan && Array.isArray(res.plan.actions) && res.plan.actions.length > 0) {
@@ -548,11 +972,14 @@ function App() {
         }
       }
     } catch (err) {
+      if (err instanceof GeminiServiceError && err.status === 503) {
+        refreshLlmStatus();
+      }
       handleGeminiFailure(err);
     } finally {
       isExecutingAutoActionRef.current = false;
     }
-  }, [addNewsItem, executeSingleAction, handleClaimReward, handleGeminiFailure]);
+  }, [addNewsItem, executeSingleAction, handleClaimReward, handleGeminiFailure, isSelectedProviderConfigured, refreshLlmStatus]);
 
   const handleManualStep = useCallback(async () => {
     if (!aiEnabledRef.current || isExecutingAutoActionRef.current) return;
@@ -576,7 +1003,8 @@ function App() {
         }
       }
 
-      const res = await decideAutonomousPlan(statsRef.current, gridRef.current, goalRef.current, llmConfigRef.current);
+      const era = HUMAN_ERAS[eraIndexRef.current] || HUMAN_ERAS[0];
+      const res = await decideAutonomousPlan(statsRef.current, gridRef.current, goalRef.current, llmConfigRef.current, liveBuildingsRef.current, era);
       setAiError(null);
 
       if (res?.plan && Array.isArray(res.plan.actions) && res.plan.actions.length > 0) {
@@ -621,12 +1049,16 @@ function App() {
   return (
     <div className="relative w-screen h-screen overflow-hidden selection:bg-transparent selection:text-transparent bg-sky-900">
       {/* 3D Rendering Layer - Always visible now, providing background for start screen */}
-      <IsoMap 
-        grid={grid} 
-        onTileClick={handleTileClick} 
-        hoveredTool={selectedTool}
-        population={stats.population}
-      />
+      <SceneErrorBoundary>
+        <IsoMap 
+          grid={grid} 
+          onTileClick={handleTileClick} 
+          hoveredTool={selectedTool}
+          population={stats.population}
+          worldRules={worldRules}
+          eraIndex={eraIndex}
+        />
+      </SceneErrorBoundary>
       
       {/* Start Screen Overlay */}
       {!gameStarted && (
@@ -659,9 +1091,28 @@ function App() {
           onManualStep={handleManualStep}
           isManualStepping={isManualStepping}
           liveBuildings={liveBuildings}
+          worldRules={worldRules}
           genomeMode={genomeMode}
           onToggleGenome={setGenomeMode}
           lastGenome={lastGenome}
+          onEvolveNow={handleEvolveNow}
+          isEvolvingGenome={isEvolvingGenome}
+          currentEra={HUMAN_ERAS[eraIndex] || HUMAN_ERAS[0]}
+          totalEras={HUMAN_ERAS.length}
+          codeLoopMode={codeLoopMode}
+          onToggleCodeLoop={setCodeLoopMode}
+          autoReloadCode={autoReloadCode}
+          onToggleAutoReloadCode={setAutoReloadCode}
+          codeSnapshot={codeSnapshot}
+          isMutatingCode={isMutatingCode}
+          pendingCodeReload={pendingCodeReload}
+          onMutateCodeNow={handleMutateCodeNow}
+          onRunPromptedCodeEdit={(opts) => runCodeEvolutionCycle({ force: true, ...opts })}
+          onRevertCodeMutation={handleRevertCodeMutation}
+          onRefreshCodeStatus={refreshCodeStatus}
+          onNotifyClientReload={scheduleClientReload}
+          onReloadNow={() => { persistNow(); window.location.reload(); }}
+          onResetWorld={handleResetWorld}
         />
       )}
 

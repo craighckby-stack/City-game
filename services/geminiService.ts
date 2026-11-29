@@ -6,15 +6,17 @@ import { Type } from "../genaiProxy";
 import {
   AIGoal,
   AutonomousPlan,
+  BuildingConfig,
   BuildingType,
   CityStats,
   Grid,
+  HumanEra,
   LlmProviderMode,
   LlmProvenance,
   LlmStatusSnapshot,
   NewsItem,
 } from "../types";
-import { BUILDINGS } from "../constants";
+import { BUILDINGS, HUMAN_ERAS } from "../constants";
 
 export interface LlmConfigSelection {
   provider: LlmProviderMode;
@@ -141,6 +143,43 @@ async function callUnifiedLlm<T>(opts: {
 
 // --- Goal Generation ---
 
+const VALID_BUILDING_TYPES = new Set<BuildingType>([
+  BuildingType.Road,
+  BuildingType.Residential,
+  BuildingType.Commercial,
+  BuildingType.Industrial,
+  BuildingType.Park,
+]);
+
+function normalizeBuildingType(raw: unknown): BuildingType | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (VALID_BUILDING_TYPES.has(trimmed as BuildingType)) {
+    return trimmed as BuildingType;
+  }
+  const lower = trimmed.toLowerCase();
+  for (const bType of VALID_BUILDING_TYPES) {
+    if (bType.toLowerCase() === lower || BUILDINGS[bType].name.toLowerCase() === lower) {
+      return bType;
+    }
+  }
+  for (const era of HUMAN_ERAS) {
+    for (const bType of VALID_BUILDING_TYPES) {
+      const label = era.buildingLabels[bType];
+      if (label && label.toLowerCase() === lower) {
+        return bType;
+      }
+    }
+  }
+  if (/house|hut|home|cottage|villa|apartment|residence|shelter|hearth/.test(lower)) return BuildingType.Residential;
+  if (/shop|market|camp|granary|agora|guild|plaza|hub|commerce/.test(lower)) return BuildingType.Commercial;
+  if (/factory|forge|mill|foundry|works|plant|solar|flint|industr/.test(lower)) return BuildingType.Industrial;
+  if (/park|grove|garden|orchard|square|sanctuary/.test(lower)) return BuildingType.Park;
+  if (/road|path|trail|street|avenue|highway|transit|link/.test(lower)) return BuildingType.Road;
+  return undefined;
+}
+
 const goalSchema = {
   type: Type.OBJECT,
   properties: {
@@ -179,7 +218,9 @@ const goalSchema = {
 export const generateCityGoal = async (
   stats: CityStats,
   grid: Grid,
-  llmConfig: LlmConfigSelection
+  llmConfig: LlmConfigSelection,
+  liveBuildings: Record<BuildingType, BuildingConfig> = BUILDINGS,
+  era: HumanEra = HUMAN_ERAS[0]
 ): Promise<{ goal: AIGoal; provenance: LlmProvenance } | null> => {
   const counts: Record<string, number> = {};
   grid.flat().forEach((tile) => {
@@ -187,31 +228,60 @@ export const generateCityGoal = async (
   });
 
   const context = `
-    Current City Stats:
+    Human Civilization Era: ${era.name} (${era.period})
+    Humane Goal Theme: ${era.humaneFocus}
+    Era Building Names: ${JSON.stringify(era.buildingLabels)}
+    Current World Stats:
     Day: ${stats.day}
     Money: $${stats.money}
     Population: ${stats.population}
     Buildings: ${JSON.stringify(counts)}
     Building Costs/Stats: ${JSON.stringify(
-      Object.values(BUILDINGS)
+      Object.values(liveBuildings)
         .filter((b) => b.type !== BuildingType.None)
-        .map((b) => ({ type: b.type, cost: b.cost, pop: b.popGen, income: b.incomeGen }))
+        .map((b) => ({ type: b.type, eraName: era.buildingLabels[b.type], cost: b.cost, pop: b.popGen, income: b.incomeGen }))
     )}
   `;
 
   const { data, provenance } = await callUnifiedLlm<Omit<AIGoal, "completed">>({
     llmConfig,
     systemPrompt:
-      "You are the AI City Advisor for a simulation game. Generate a challenging but achievable short-term goal for the player to help the city grow. Return JSON only.",
+      "You are the Humane Civilization Advisor guiding humanity on a 3D planet from the Stone Age until the Present Day. " +
+      "Generate a short, inspiring, achievable HUMANE goal appropriate for the current Human Era (e.g., shelter & hearths in Stone Age, shared harvests & trails in Agricultural Age, civic commons & parks in Classical/Industrial eras, sustainable global equity in Present Day). " +
+      "Keep targetValue realistic and achievable soon relative to current stats (if building_count, targetValue = current count + 2 to 4; if population, slightly above current population; if money, moderately above current money). " +
+      "Always use canonical BuildingType enum values (Residential, Commercial, Industrial, Park, Road) for buildingType, while using the era's evocative building names in description. Return JSON only.",
     userPrompt: context,
     responseSchema: goalSchema,
     temperature: 0.7,
     contextLabel: "Goal advisor",
   });
 
-  if (!data || !data.description) return null;
+  if (!data || typeof data.description !== "string" || !data.description.trim()) return null;
+
+  const targetType =
+    data.targetType === "population" || data.targetType === "money" || data.targetType === "building_count"
+      ? data.targetType
+      : "population";
+
+  const normalizedBType = targetType === "building_count" ? normalizeBuildingType(data.buildingType) : undefined;
+  if (targetType === "building_count" && !normalizedBType) {
+    return null;
+  }
+
+  const parsedTargetValue = Math.max(1, Math.round(Number(data.targetValue) || 10));
+  const parsedReward = Math.max(50, Math.round(Number(data.reward) || 200));
+
   return {
-    goal: { ...data, completed: false },
+    goal: {
+      description: data.description.trim(),
+      targetType,
+      targetValue: parsedTargetValue,
+      buildingType: normalizedBType,
+      reward: parsedReward,
+      eraName: era.name,
+      humaneFocus: era.humaneFocus,
+      completed: false,
+    },
     provenance,
   };
 };
@@ -221,7 +291,7 @@ export const generateCityGoal = async (
 const newsSchema = {
   type: Type.OBJECT,
   properties: {
-    text: { type: Type.STRING, description: "A one-sentence news headline representing life in the city." },
+    text: { type: Type.STRING, description: "A one-sentence world chronicle headline representing human life in the current era." },
     type: { type: Type.STRING, enum: ["positive", "negative", "neutral"] },
   },
   required: ["text", "type"],
@@ -230,14 +300,15 @@ const newsSchema = {
 export const generateNewsEvent = async (
   stats: CityStats,
   recentAction: string | null,
-  llmConfig: LlmConfigSelection
+  llmConfig: LlmConfigSelection,
+  era: HumanEra = HUMAN_ERAS[0]
 ): Promise<{ news: NewsItem; provenance: LlmProvenance } | null> => {
-  const context = `City Stats - Pop: ${stats.population}, Money: ${stats.money}, Day: ${stats.day}. ${recentAction ? `Recent Action: ${recentAction}` : ""}`;
+  const context = `Era: ${era.name} (${era.period}) - World Stats - Pop: ${stats.population}, Money: ${stats.money}, Day: ${stats.day}. ${recentAction ? `Recent Action: ${recentAction}` : ""}`;
 
   const { data, provenance } = await callUnifiedLlm<{ text: string; type: "positive" | "negative" | "neutral" }>({
     llmConfig,
     systemPrompt:
-      "Generate a very short, isometric-sim-city style news headline based on the city state. Can be funny, cynical, or celebratory. Return JSON only.",
+      "Generate a very short, warm, witty world-chronicle headline based on humanity's current era and stats on the planet. Return JSON only.",
     userPrompt: context,
     responseSchema: newsSchema,
     temperature: 0.9,
@@ -309,7 +380,9 @@ export const decideAutonomousPlan = async (
   stats: CityStats,
   grid: Grid,
   currentGoal: AIGoal | null,
-  llmConfig: LlmConfigSelection
+  llmConfig: LlmConfigSelection,
+  liveBuildings: Record<BuildingType, BuildingConfig> = BUILDINGS,
+  era: HumanEra = HUMAN_ERAS[0]
 ): Promise<{ plan: AutonomousPlan; provenance: LlmProvenance } | null> => {
   const counts: Record<string, number> = {};
   const emptyTiles: { x: number; y: number }[] = [];
@@ -331,25 +404,31 @@ export const decideAutonomousPlan = async (
     return da - db + (Math.random() * 4 - 2);
   });
 
+  const buildingSummary = Object.values(liveBuildings)
+    .filter((b) => b.type !== BuildingType.None)
+    .map((b) => `${era.buildingLabels[b.type] || b.name}(${b.type})=$${b.cost} (+${b.popGen} pop/day, +$${b.incomeGen}/day)`)
+    .join(", ");
+
   const context = `
-    Autonomous AI Mayor Status:
+    Autonomous World Steward Status (${era.name}, ${era.period}):
+    Humane Focus: ${era.humaneFocus}
     Day: ${stats.day}
     Treasury: $${stats.money}
     Population: ${stats.population}
     Building Counts: ${JSON.stringify(counts)}
-    Active Goal: ${
+    Active Humane Goal: ${
       currentGoal
         ? `${currentGoal.description} (Target: ${currentGoal.targetType}=${currentGoal.targetValue}${currentGoal.buildingType ? ` ${currentGoal.buildingType}` : ""}, Completed: ${currentGoal.completed})`
         : "None"
     }
-    Available Empty Tiles (pick distinct coordinates from this list): ${JSON.stringify(sortedEmpty.slice(0, 25))}
-    Building Costs: Road=$10, House(Residential)=$100 (+5 pop/day), Shop(Commercial)=$200 (+$15/day), Factory(Industrial)=$400 (+$40/day), Park=$50 (+1 pop/day).
+    Available Empty World Sectors (pick distinct coordinates from this list): ${JSON.stringify(sortedEmpty.slice(0, 25))}
+    Current Live Building Costs & Yields: ${buildingSummary}.
   `;
 
   const { data, provenance } = await callUnifiedLlm<AutonomousPlan>({
     llmConfig,
     systemPrompt:
-      "You are the Autonomous AI Mayor of SkyMetropolis. Plan the next 3 to 5 distinct city-building actions that fit within the current treasury budget to balance population, income, roads, and the active goal. Use distinct (x, y) coordinates from Available Empty Tiles for each 'build' action. Return JSON only.",
+      "You are the Autonomous World Steward guiding human civilization on a 3D globe from the Stone Age to the Present Day. Plan the next 3 to 5 distinct building actions that fit within the current treasury budget to fulfill the active Humane Goal while balancing shelter, parks, roads, and prosperity. Use distinct (x, y) coordinates from Available Empty World Sectors for each 'build' action. Return JSON only.",
     userPrompt: context,
     responseSchema: autonomousPlanSchema,
     temperature: 0.6,
@@ -357,5 +436,21 @@ export const decideAutonomousPlan = async (
   });
 
   if (!data || !Array.isArray(data.actions)) return null;
-  return { plan: data, provenance };
+  const sanitizedActions = data.actions
+    .filter((a) => a && typeof a === "object" && (a.action === "build" || a.action === "bulldoze" || a.action === "claim" || a.action === "wait"))
+    .map((a) => ({
+      ...a,
+      x: a.x !== undefined ? Math.round(Number(a.x)) : undefined,
+      y: a.y !== undefined ? Math.round(Number(a.y)) : undefined,
+      buildingType: a.action === "build" ? normalizeBuildingType(a.buildingType) : a.buildingType,
+    }))
+    .filter((a) => a.action !== "build" || Boolean(a.buildingType));
+
+  return {
+    plan: {
+      reasoning: typeof data.reasoning === "string" ? data.reasoning : "Developing settlements across the world.",
+      actions: sanitizedActions,
+    },
+    provenance,
+  };
 };

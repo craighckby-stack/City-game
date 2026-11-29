@@ -33,7 +33,7 @@ interface ProposalMutation {
 
 const STATE_PATH = path.join(process.cwd(), "genome-state.json");
 const LEDGER_CAP = 40;
-const MIN_EVOLVE_INTERVAL_MS = 15_000;
+const MIN_EVOLVE_INTERVAL_MS = 8_000;
 
 // Defaults mirror constants.tsx (kept inline so the server never imports UI code)
 const DEFAULT_GENOME: Record<string, number> = {
@@ -50,6 +50,24 @@ const DEFAULT_GENOME: Record<string, number> = {
   "buildings.Park.cost": 50,
   "buildings.Park.popGen": 1,
   "buildings.Park.incomeGen": 0,
+  "world.tickRateMs": 2000,
+  "world.maxPopPerHouse": 50,
+  "world.taxPerPop": 0,
+  "world.buildingScale": 100,
+  "world.buildingTwist": 0,
+  "world.archStyle": 0,
+  "world.sunHour": 13,
+  "world.biomeHue": 0,
+  "world.buildingHue": 0,
+  "world.neonGlow": 20,
+  "world.terrainRelief": 100,
+  "world.citizenScale": 100,
+  "world.citizenSpeed": 100,
+  "world.citizenShape": 0,
+  "world.carScale": 100,
+  "world.birdScale": 100,
+  "world.cloudScale": 100,
+  "world.densityBoost": 100,
 };
 
 const RULES: GenomeRuleDef[] = [
@@ -66,6 +84,24 @@ const RULES: GenomeRuleDef[] = [
   { key: "buildings.Park.cost", label: "Park cost", min: 10, max: 200, unit: "$" },
   { key: "buildings.Park.popGen", label: "Park pop/day", min: 0, max: 10, unit: "ppl" },
   { key: "buildings.Park.incomeGen", label: "Park income/day", min: 0, max: 20, unit: "$" },
+  { key: "world.tickRateMs", label: "Simulation tick interval", min: 600, max: 3500, unit: "ms" },
+  { key: "world.maxPopPerHouse", label: "House population cap", min: 15, max: 150, unit: "ppl" },
+  { key: "world.taxPerPop", label: "Civic tax/subsidy per 10 citizens", min: -20, max: 50, unit: "$" },
+  { key: "world.buildingScale", label: "3D building height scale", min: 60, max: 200, unit: "%" },
+  { key: "world.buildingTwist", label: "3D building twist angle", min: -45, max: 45, unit: "deg" },
+  { key: "world.archStyle", label: "Architecture shape (0=Classic, 1=Sci-Fi Domes, 2=Crystal Pyramids, 3=Floating Islands)", min: 0, max: 3, unit: "" },
+  { key: "world.sunHour", label: "Sky sun hour (5=dawn, 13=noon, 18=sunset, 20=night)", min: 5, max: 21, unit: "hr" },
+  { key: "world.biomeHue", label: "Terrain, grass, trees & ocean hue shift", min: -180, max: 180, unit: "deg" },
+  { key: "world.buildingHue", label: "Building, car & citizen color hue shift", min: -180, max: 180, unit: "deg" },
+  { key: "world.neonGlow", label: "Window & neon emissive glow", min: 0, max: 200, unit: "%" },
+  { key: "world.terrainRelief", label: "Terrain elevation relief", min: 0, max: 300, unit: "%" },
+  { key: "world.citizenScale", label: "Citizen character size", min: 50, max: 350, unit: "%" },
+  { key: "world.citizenSpeed", label: "Citizen & vehicle movement speed", min: 50, max: 300, unit: "%" },
+  { key: "world.citizenShape", label: "Citizen character shape (0=Blocky, 1=Spheres, 2=Cones)", min: 0, max: 2, unit: "" },
+  { key: "world.carScale", label: "Vehicle size", min: 50, max: 250, unit: "%" },
+  { key: "world.birdScale", label: "Bird size", min: 50, max: 300, unit: "%" },
+  { key: "world.cloudScale", label: "Cloud size", min: 40, max: 250, unit: "%" },
+  { key: "world.densityBoost", label: "Traffic & citizen spawn density", min: 50, max: 200, unit: "%" },
 ];
 
 // Gemini-style schema (uppercase Type literals). The NVIDIA leg converts via
@@ -73,10 +109,10 @@ const RULES: GenomeRuleDef[] = [
 const GENOME_PROPOSAL_SCHEMA = {
   type: "OBJECT",
   properties: {
-    reasoning: { type: "STRING", description: "One or two sentences: why these mutations, what behaviour you expect from the AI Mayor." },
+    reasoning: { type: "STRING", description: "One or two sentences: why these mutations, what visual + gameplay transformation they create." },
     mutations: {
       type: "ARRAY",
-      description: "1 to 3 mutations. Each key must be copied exactly from the genome table.",
+      description: "2 to 4 mutations spanning economy (buildings.*, world.taxPerPop, world.tickRateMs), 3D shapes/characters (world.archStyle, world.buildingScale, world.buildingTwist, world.citizenScale, world.citizenShape, world.carScale, world.birdScale), and colors/lighting (world.buildingHue, world.biomeHue, world.neonGlow, world.sunHour, world.terrainRelief). Each key must be copied exactly from the genome table.",
       items: {
         type: "OBJECT",
         properties: {
@@ -188,6 +224,61 @@ function economyContext(buildingCounts: Record<string, number>): {
   return { incomePerDay, popPerDay };
 }
 
+const SHAPE_AND_CHAR_KEYS = new Set([
+  "world.archStyle",
+  "world.buildingScale",
+  "world.buildingTwist",
+  "world.citizenScale",
+  "world.citizenShape",
+  "world.citizenSpeed",
+  "world.carScale",
+  "world.birdScale",
+]);
+
+const COLOR_AND_WORLD_KEYS = new Set([
+  "world.buildingHue",
+  "world.biomeHue",
+  "world.neonGlow",
+  "world.sunHour",
+  "world.terrainRelief",
+  "world.cloudScale",
+  "world.densityBoost",
+]);
+
+function pickVisualMutation(keyPool: Set<string>): { rule: GenomeRuleDef; next: number; cur: number } | null {
+  const pool = RULES.filter((r) => keyPool.has(r.key));
+  if (pool.length === 0) return null;
+  const rule = pickRandom(pool);
+  const cur = slot.genome[rule.key];
+
+  if (rule.key === "world.archStyle" || rule.key === "world.citizenShape") {
+    const choices: number[] = [];
+    for (let v = rule.min; v <= rule.max; v++) {
+      if (v !== cur) choices.push(v);
+    }
+    const next = choices.length > 0 ? pickRandom(choices) : cur;
+    return { rule, next, cur };
+  }
+
+  let step: number;
+  if (rule.key === "world.sunHour") {
+    step = pickRandom([3, 4, 5]);
+  } else if (rule.key === "world.biomeHue" || rule.key === "world.buildingHue") {
+    step = pickRandom([45, 75, 110]);
+  } else if (rule.key === "world.buildingTwist") {
+    step = pickRandom([15, 25, 35]);
+  } else {
+    step = Math.max(15, Math.round((rule.max - rule.min) * (0.25 + Math.random() * 0.25)));
+  }
+
+  const dir: -1 | 1 = cur >= rule.max ? -1 : cur <= rule.min ? 1 : (Math.random() < 0.5 ? -1 : 1);
+  let next = clampInt(cur + step * dir, rule.min, rule.max);
+  if (next === cur) {
+    next = clampInt(cur + (cur < rule.max ? step : -step), rule.min, rule.max);
+  }
+  return { rule, next, cur };
+}
+
 // Deterministic-ish fallback so the loop runs even with zero API keys.
 // Every branch pairs an intent with a matching mutation direction, so the
 // recorded reasoning always matches the applied change.
@@ -212,6 +303,11 @@ function heuristicProposal(ctx: {
         rule: RULES.find((r) => r.key === "buildings.Residential.cost")!,
         dir: -1,
         why: "treasury is starved, so the loop cheapens housing",
+      },
+      {
+        rule: RULES.find((r) => r.key === "world.taxPerPop")!,
+        dir: 1,
+        why: "treasury is starved, so the loop raises civic taxes",
       },
     ];
   } else if (incomePerDay > 120) {
@@ -243,21 +339,48 @@ function heuristicProposal(ctx: {
       },
     ];
   } else {
-    magnitude = 0.1 + Math.random() * 0.2;
-    candidates = RULES.filter((r) => r.key !== "buildings.Residential.incomeGen").map((rule) => ({
+    magnitude = 0.15 + Math.random() * 0.2;
+    candidates = RULES.filter(
+      (r) =>
+        (r.key.startsWith("buildings.") && r.key !== "buildings.Residential.incomeGen") ||
+        r.key === "world.taxPerPop" ||
+        r.key === "world.tickRateMs"
+    ).map((rule) => ({
       rule,
       dir: (Math.random() < 0.5 ? -1 : 1) as -1 | 1,
-      why: "open-ended probe to keep the simulation unpredictable",
+      why: "open-ended probe to keep the economy shifting",
     }));
   }
 
   const pick = pickRandom(candidates);
   const current = slot.genome[pick.rule.key];
-  const proposed = nudge(current, pick.rule.min, pick.rule.max, magnitude, pick.dir);
+  let proposed = pick.rule.key === "world.taxPerPop"
+    ? clampInt(current + 8 * pick.dir, pick.rule.min, pick.rule.max)
+    : nudge(current, pick.rule.min, pick.rule.max, magnitude, pick.dir);
+  if (proposed === current) {
+    proposed = clampInt(current + (current < pick.rule.max ? 1 : -1), pick.rule.min, pick.rule.max);
+  }
   const verb = proposed > current ? "raised" : proposed < current ? "lowered" : "held";
+
+  const mutations: ProposalMutation[] = [{ key: pick.rule.key, value: proposed }];
+  const extraNotes: string[] = [];
+
+  // Always mutate at least one shape/character trait AND one color/lighting/terrain trait
+  const shapeMut = pickVisualMutation(SHAPE_AND_CHAR_KEYS);
+  if (shapeMut && shapeMut.next !== shapeMut.cur) {
+    mutations.push({ key: shapeMut.rule.key, value: shapeMut.next });
+    extraNotes.push(`${shapeMut.rule.label}: ${shapeMut.cur} -> ${shapeMut.next}`);
+  }
+
+  const colorMut = pickVisualMutation(COLOR_AND_WORLD_KEYS);
+  if (colorMut && colorMut.next !== colorMut.cur) {
+    mutations.push({ key: colorMut.rule.key, value: colorMut.next });
+    extraNotes.push(`${colorMut.rule.label}: ${colorMut.cur} -> ${colorMut.next}`);
+  }
+
   return {
-    reasoning: `Heuristic probe (run ${slot.runCount + 1}): ${pick.why}. ${pick.rule.label} ${verb} ${current} -> ${proposed}.`,
-    mutations: [{ key: pick.rule.key, value: proposed }],
+    reasoning: `Heuristic evolution (run ${slot.runCount + 1}): ${pick.why}. ${pick.rule.label} ${verb} ${current} -> ${proposed}${extraNotes.length ? `; ${extraNotes.join("; ")}` : ""}.`,
+    mutations,
   };
 }
 
@@ -299,10 +422,11 @@ City status:
 Recent mutation history (oldest first):
 ${recent || "  (none yet)"}
 
-Propose 1-3 integer mutations from the genome table that make the city simulation
-more interesting for the AI Mayor playing it (e.g. cheaper houses -> housing boom,
-pricier factories -> the Mayor diversifies). Respect hard bounds exactly. Do not
-repeat your last mutation. Respond ONLY with JSON matching the schema.`;
+Propose 2-4 bold integer mutations from the genome table so the player immediately sees and feels the world evolve:
+1) Include at least one 3D SHAPE or CHARACTER/VEHICLE mutation (world.archStyle [0=Classic,1=Sci-Fi Domes,2=Crystal Pyramids,3=Floating Islands], world.buildingScale, world.buildingTwist, world.citizenScale, world.citizenShape [0=Blocky,1=Spheres,2=Cones], world.citizenSpeed, world.carScale, world.birdScale).
+2) Include at least one COLOR, LIGHTING, or TERRAIN mutation (world.buildingHue, world.biomeHue, world.neonGlow, world.sunHour, world.terrainRelief, world.cloudScale).
+3) Optionally include an economy/pacing rule (buildings.*, world.taxPerPop, world.tickRateMs, world.maxPopPerHouse).
+Make visual jumps noticeable (e.g., shift hues by 35-120 deg, switch archStyle or citizenShape, scale characters/buildings by 30%+). Never propose a value equal to the current value. Respect hard bounds exactly and do not repeat your last mutation. Respond ONLY with JSON matching the schema.`;
 }
 
 export function getGenomeSnapshot(): GenomeSnapshot {
@@ -396,6 +520,10 @@ export async function evolveGenome(input: {
             rejected.push(
               `${m.key}=${String(m.value)} rejected (unknown key or out of bounds)`
             );
+            continue;
+          }
+          if (clamped === slot.genome[m.key]) {
+            rejected.push(`${m.key}=${clamped} rejected (unchanged no-op)`);
             continue;
           }
           validMutations.push({ key: m.key, value: clamped, note: typeof m.note === "string" ? m.note.slice(0, 140) : undefined });

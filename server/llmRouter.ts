@@ -17,6 +17,7 @@ export interface UnifiedLlmRequest {
   userPrompt: string;
   responseSchema?: Record<string, unknown>;
   temperature?: number;
+  maxTokens?: number;
 }
 
 export interface UnifiedLlmResponse {
@@ -70,8 +71,8 @@ export async function completeWithLlmChain(req: UnifiedLlmRequest): Promise<{
   const nvidiaModel = sanitizeModelId(req.nvidiaModel);
   const geminiModel = sanitizeModelId(req.geminiModel);
 
-  const systemPrompt = String(req.systemPrompt || "").slice(0, 12_000);
-  const userPrompt = String(req.userPrompt || "").slice(0, 24_000);
+  const systemPrompt = String(req.systemPrompt || "").slice(0, 16_000);
+  const userPrompt = String(req.userPrompt || "").slice(0, 90_000);
   if (!userPrompt.trim()) {
     return { ok: false, status: 400, error: "userPrompt is required." };
   }
@@ -92,6 +93,7 @@ export async function completeWithLlmChain(req: UnifiedLlmRequest): Promise<{
         systemPrompt: schemaInstruction,
         userPrompt,
         temperature: req.temperature ?? 0.3,
+        maxTokens: req.maxTokens,
         guidedJson,
       });
 

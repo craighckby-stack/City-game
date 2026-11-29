@@ -37,6 +37,15 @@ export interface CityStats {
   day: number;
 }
 
+export interface HumanEra {
+  id: number;
+  name: string;
+  period: string;
+  humaneFocus: string;
+  fallbackGoal: Omit<AIGoal, 'completed'>;
+  buildingLabels: Record<BuildingType, string>;
+}
+
 export interface AIGoal {
   description: string;
   targetType: 'population' | 'money' | 'building_count';
@@ -44,6 +53,8 @@ export interface AIGoal {
   buildingType?: BuildingType; // If target is building_count
   reward: number;
   completed: boolean;
+  eraName?: string;
+  humaneFocus?: string;
 }
 
 export interface NewsItem {
@@ -128,4 +139,80 @@ export interface GenomeSnapshot {
   ledger: GenomeMutationEntry[];
   runCount: number;
   lastError: string | null;
+}
+
+export interface WorldRules {
+  tickRateMs: number;
+  maxPopPerHouse: number;
+  taxPerPop: number;      // % civic tax bonus (-20..50)
+  buildingScale: number;  // % (60..200)
+  buildingTwist: number;  // deg (-45..45)
+  archStyle: number;      // 0=Classic, 1=Sci-Fi Domes, 2=Crystal Pyramids, 3=Floating
+  sunHour: number;        // 5..21
+  biomeHue: number;       // -180..180 deg
+  buildingHue: number;    // -180..180 deg
+  neonGlow: number;       // % (0..200)
+  terrainRelief: number;  // % (0..300)
+  citizenScale: number;   // % (50..350)
+  citizenSpeed: number;   // % (50..300)
+  citizenShape: number;   // 0=Blocky, 1=Spheres, 2=Cones
+  carScale: number;       // % (50..250)
+  birdScale: number;      // % (50..300)
+  cloudScale: number;     // % (40..250)
+  densityBoost: number;   // % (50..200)
+}
+
+// --- Live Code Mutator (unrestricted file-level self-modification) ---
+
+export interface LiveFileEntry {
+  path: string;
+  size: number;
+  modifiedAt: string;
+}
+
+export interface GithubSyncStatus {
+  configured: boolean;
+  repo: string;
+  branch: string;
+  lastCommitSha: string | null;
+  lastCommitUrl: string | null;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+}
+
+export interface CodeMutationEntry {
+  run: number;
+  ts: string;
+  leg: 'nvidia' | 'gemini' | 'manual';
+  model: string;
+  latencyMs: number;
+  reasoning: string;
+  files: string[];
+  verified: boolean;
+  diffPreview: string;
+  canRevert: boolean;
+  reverted?: boolean;
+  clientReloadRecommended?: boolean;
+  githubCommitSha?: string;
+  githubCommitUrl?: string;
+  githubSyncError?: string;
+}
+
+export interface CodeMutationScar {
+  run: number;
+  ts: string;
+  leg: 'nvidia' | 'gemini' | 'manual';
+  model: string;
+  reasoning: string;
+  files: string[];
+  error: string;
+}
+
+export interface CodeMutatorSnapshot {
+  ledger: CodeMutationEntry[];
+  scars: CodeMutationScar[];
+  runCount: number;
+  lastError: string | null;
+  fileCount: number;
+  github?: GithubSyncStatus;
 }

@@ -26,7 +26,7 @@ const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
             SkyMetropolis
             </h1>
             <p className="text-slate-400 mb-6 text-sm font-medium uppercase tracking-widest">
-            Autonomous AI City Builder V1
+            Living 3D World · Stone Age to Present Day
             </p>
 
             <div className="space-y-3 mb-6">
@@ -34,11 +34,11 @@ const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
                 <label className="flex items-center justify-between cursor-pointer group">
                     <div className="flex flex-col gap-0.5">
                     <span className="font-bold text-sm text-slate-200 group-hover:text-white transition-colors flex items-center gap-2">
-                        AI City Advisor
-                        {aiEnabled && <span className="flex h-2 w-2 rounded-full bg-cyan-400 animate-pulse"></span>}
+                        Humane Era Advisor
+                        {aiEnabled && <span className="flex h-2 w-2 rounded-full bg-cyan-400"></span>}
                     </span>
                     <span className="text-[11px] text-slate-400">
-                        Dynamic quests & news via V1 LLM Chain
+                        Guides humanity from Stone Age hearths to Present Day
                     </span>
                     </div>
                     
@@ -58,11 +58,11 @@ const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
                 <label className="flex items-center justify-between cursor-pointer group">
                     <div className="flex flex-col gap-0.5">
                     <span className="font-bold text-sm text-slate-200 group-hover:text-white transition-colors flex items-center gap-2">
-                        Autonomous AI Mayor (Autopilot)
-                        {autonomousMode && <span className="flex h-2 w-2 rounded-full bg-emerald-400 animate-pulse"></span>}
+                        Autonomous World Steward
+                        {autonomousMode && <span className="flex h-2 w-2 rounded-full bg-emerald-400"></span>}
                     </span>
                     <span className="text-[11px] text-slate-400">
-                        AI autonomously builds, zones, and manages city
+                        AI autonomously builds &amp; connects communities across the globe
                     </span>
                     </div>
                     
@@ -113,7 +113,7 @@ const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
             onClick={() => onStart(aiEnabled, autonomousMode, provider)}
             className="w-full py-3.5 bg-gradient-to-r from-cyan-600 via-blue-600 to-emerald-600 hover:from-cyan-500 hover:to-emerald-500 text-white font-bold rounded-xl shadow-lg shadow-cyan-900/20 transform transition-all hover:scale-[1.02] active:scale-[0.98] text-base tracking-wide"
             >
-            Launch Autonomous Metropolis
+            Launch Living World
             </button>
 
             <div className="mt-8 text-center">
