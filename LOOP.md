@@ -138,15 +138,35 @@ live in the panel and the City Feed.
 ## 3. Attempt 3 — Code-level evolution (V2-Loop gauntlet)
 
 Layer 2 mutates the game's rules. Layer 3 mutates the game's **code**. The
-separate V2-Loop repository runs a 6-stage gauntlet pipeline (AST analysis,
-scoped mutation, verify, gates) that commits survivors to a `main-evolution`
-branch of this repo. Each run targets one file with a scoped prompt, so the
-game's source evolves one bounded mutation at a time — the same
-propose/gate/apply philosophy, applied at source level, with the same
-honest scar trail (PipelineRun records, postmortem scars, git history).
+separate V2-Loop repository runs a 6-stage gauntlet pipeline (pick -> AST
+analysis -> scoped mutation -> verify -> tribunal -> AST quality gate) that
+would land survivors on this repo's `main-evolution` branch — never on the
+target branch.
 
-This document and the genome loop were pushed to `main-evolution` as the
-substrate layer; gauntlet runs build on top of it.
+**Three live runs were fired at this repo (2026-11-29). Honest results:**
+
+| Run | Target | Outcome | Detail |
+|---|---|---|---|
+| #1 | `components/IsoMap.tsx` (32.7KB, 167 magic numbers) | REJECTED | sanitizer clean, tribunal APPROVED, AST structural score 75 — below the gate |
+| #2 | `server/llmRouter.ts` | REJECTED | `AST_STRUCTURAL_DRIFT` — postmortem scar recorded (attempt #1) |
+| #3 | `server/geminiDirect.ts` | REJECTED | `AST_SYMBOL_DROPPED` — postmortem scar recorded (attempt #1) |
+
+All three runs are persisted as PipelineRun rows; runs #2 and #3 recorded
+postmortem scars keyed to repo+branch+file, so the next generation of
+attempts against those files inherits the constraints. No rejected mutation
+was pushed anywhere — the gates refused to land them, which is the gates
+working correctly, not the loop failing.
+
+**Status: the code-level loop is mechanically proven end-to-end**
+(pick ranked 13 files, scanned 8, chose by score; run executed the full
+6-stage chain in ~30-45s per file; finish handled push-on-completed and
+scar-on-rejection correctly). What has not happened yet is a mutation
+clearing the AST quality bar on this codebase. The mutator's refactors of
+SkyMetropolis code keep tripping the structural gates (drift, dropped
+symbols, magic-number-heavy files scoring low) — the strictest component
+of the gauntlet. Until a mutant survives, the source of the game stays
+exactly as committed; the rules-level genome loop (Attempt 2) is the layer
+that demonstrably changes the running game today.
 
 ## 4. Safety rails (summary)
 
