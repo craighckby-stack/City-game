@@ -7,6 +7,7 @@ import {
   Grid,
   TileData,
   BuildingType,
+  BuildingConfig,
   CityStats,
   AIGoal,
   NewsItem,
@@ -15,6 +16,9 @@ import {
   LlmProviderMode,
   LlmProvenance,
   LlmStatusSnapshot,
+  GenomeMutation,
+  GenomeMutationEntry,
+  GenomeSnapshot,
 } from './types';
 import { GRID_SIZE, BUILDINGS, TICK_RATE_MS, INITIAL_MONEY } from './constants';
 import IsoMap from './components/IsoMap';
@@ -50,6 +54,34 @@ const createInitialGrid = (): Grid => {
   return grid;
 };
 
+// --- Genome Loop helpers (rules-level mutation engine) ---
+
+// Merge server-side genome values into a live BUILDINGS table
+const mergeGenomeIntoBuildings = (
+  genome: Record<string, number>
+): Record<BuildingType, BuildingConfig> => {
+  const out = { ...BUILDINGS };
+  (Object.keys(out) as BuildingType[]).forEach((t) => {
+    const cost = genome[`buildings.${t}.cost`];
+    const popGen = genome[`buildings.${t}.popGen`];
+    const incomeGen = genome[`buildings.${t}.incomeGen`];
+    out[t] = {
+      ...out[t],
+      cost: typeof cost === 'number' ? cost : out[t].cost,
+      popGen: typeof popGen === 'number' ? popGen : out[t].popGen,
+      incomeGen: typeof incomeGen === 'number' ? incomeGen : out[t].incomeGen,
+    };
+  });
+  return out;
+};
+
+// "buildings.Industrial.cost" -> "Industrial cost 400->350"
+const formatGenomeMutation = (m: GenomeMutation): string => {
+  const [, building, field] = m.key.split('.');
+  const fieldLabel = field === 'cost' ? 'cost' : field === 'popGen' ? 'pop/day' : 'income/day';
+  return `${building} ${fieldLabel} ${m.from}\u2192${m.to}`;
+};
+
 function App() {
   // --- Game State ---
   const [gameStarted, setGameStarted] = useState(false);
@@ -72,6 +104,11 @@ function App() {
   const [llmStatus, setLlmStatus] = useState<LlmStatusSnapshot | null>(null);
   const [lastProvenance, setLastProvenance] = useState<LlmProvenance | null>(null);
   const [isManualStepping, setIsManualStepping] = useState<boolean>(false);
+
+  // --- Genome Loop State (live rules mutated by the loop) ---
+  const [liveBuildings, setLiveBuildings] = useState<Record<BuildingType, BuildingConfig>>(BUILDINGS);
+  const [genomeMode, setGenomeMode] = useState(true);
+  const [lastGenome, setLastGenome] = useState<GenomeMutationEntry | null>(null);
   
   // Refs for accessing state inside intervals without dependencies
   const gridRef = useRef(grid);
@@ -89,6 +126,8 @@ function App() {
   const lastPlanFetchRef = useRef(0);
   const actionQueueRef = useRef<AutonomousAction[]>([]);
   const gameStartTimeRef = useRef(0);
+  const liveBuildingsRef = useRef(liveBuildings);
+  const genomeModeRef = useRef(genomeMode);
 
   // Sync refs
   useEffect(() => { gridRef.current = grid; }, [grid]);
@@ -96,6 +135,8 @@ function App() {
   useEffect(() => { goalRef.current = currentGoal; }, [currentGoal]);
   useEffect(() => { aiEnabledRef.current = aiEnabled; }, [aiEnabled]);
   useEffect(() => { autonomousModeRef.current = autonomousMode; }, [autonomousMode]);
+  useEffect(() => { liveBuildingsRef.current = liveBuildings; }, [liveBuildings]);
+  useEffect(() => { genomeModeRef.current = genomeMode; }, [genomeMode]);
   useEffect(() => {
     llmConfigRef.current = { provider: providerMode, nvidiaModel, geminiModel };
   }, [providerMode, nvidiaModel, geminiModel]);
@@ -152,6 +193,73 @@ function App() {
     }, ms);
     return () => clearTimeout(timer);
   }, [aiError]);
+
+  // --- Genome Loop (rules-level mutations of the running game) ---
+
+  const refreshGenome = useCallback(async () => {
+    try {
+      const res = await fetch('/api/genome');
+      if (!res.ok) return;
+      const snap = (await res.json()) as GenomeSnapshot;
+      setLiveBuildings(mergeGenomeIntoBuildings(snap.genome));
+      const last = snap.ledger[snap.ledger.length - 1];
+      if (last) setLastGenome(last);
+    } catch {
+      // Genome server unavailable - static rules from constants.tsx stay in effect.
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshGenome();
+  }, [refreshGenome]);
+
+  const runGenomeCycle = useCallback(async () => {
+    if (!genomeModeRef.current) return;
+    try {
+      const counts: Record<string, number> = {};
+      gridRef.current.flat().forEach(tile => {
+        if (tile.buildingType !== BuildingType.None) {
+          counts[tile.buildingType] = (counts[tile.buildingType] || 0) + 1;
+        }
+      });
+
+      const res = await fetch('/api/genome/evolve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          day: statsRef.current.day,
+          money: statsRef.current.money,
+          population: statsRef.current.population,
+          buildingCounts: counts,
+          provider: llmConfigRef.current.provider,
+          nvidiaModel: llmConfigRef.current.nvidiaModel,
+          geminiModel: llmConfigRef.current.geminiModel,
+        }),
+      });
+      if (!res.ok) return;
+
+      const data = await res.json();
+      if (data?.applied && data.entry) {
+        const entry = data.entry as GenomeMutationEntry;
+        setLiveBuildings(mergeGenomeIntoBuildings(data.snapshot.genome));
+        setLastGenome(entry);
+        addNewsItem({
+          id: Date.now().toString() + Math.random(),
+          text: `GENOME #${entry.run} (${entry.leg}): ${entry.mutations.map(formatGenomeMutation).join(', ')}. ${entry.reasoning}`,
+          type: 'neutral',
+        });
+      }
+    } catch {
+      // Genome errors are non-fatal - the game keeps running on current rules.
+    }
+  }, [addNewsItem]);
+
+  useEffect(() => {
+    if (!gameStarted || !genomeMode) return;
+    const warmup = setTimeout(() => { runGenomeCycle(); }, 6000);
+    const timer = setInterval(() => { runGenomeCycle(); }, 45000);
+    return () => { clearTimeout(warmup); clearInterval(timer); };
+  }, [gameStarted, genomeMode, runGenomeCycle]);
 
   const fetchNewGoal = useCallback(async () => {
     if (isGeneratingGoalRef.current || !aiEnabledRef.current) return;
@@ -235,7 +343,7 @@ function App() {
 
       gridRef.current.flat().forEach(tile => {
         if (tile.buildingType !== BuildingType.None) {
-          const config = BUILDINGS[tile.buildingType];
+          const config = liveBuildingsRef.current[tile.buildingType] || BUILDINGS[tile.buildingType];
           dailyIncome += config.incomeGen;
           dailyPopGrowth += config.popGen;
           buildingCounts[tile.buildingType] = (buildingCounts[tile.buildingType] || 0) + 1;
@@ -297,7 +405,7 @@ function App() {
     if (x < 0 || x >= GRID_SIZE || y < 0 || y >= GRID_SIZE) return;
 
     const currentTile = currentGrid[y][x];
-    const buildingConfig = BUILDINGS[tool];
+    const buildingConfig = liveBuildingsRef.current[tool] || BUILDINGS[tool];
 
     // Bulldoze logic
     if (tool === BuildingType.None) {
@@ -361,7 +469,7 @@ function App() {
       const y = decision.y;
       const bType = decision.buildingType;
       if (x >= 0 && x < GRID_SIZE && y >= 0 && y < GRID_SIZE) {
-        const config = BUILDINGS[bType];
+        const config = liveBuildingsRef.current[bType] || BUILDINGS[bType];
         if (config && currentGrid[y][x].buildingType === BuildingType.None && currentStats.money >= config.cost) {
           setStats(prev => ({ ...prev, money: prev.money - config.cost }));
           const newGrid = currentGrid.map(row => [...row]);
@@ -550,6 +658,10 @@ function App() {
           lastProvenance={lastProvenance}
           onManualStep={handleManualStep}
           isManualStepping={isManualStepping}
+          liveBuildings={liveBuildings}
+          genomeMode={genomeMode}
+          onToggleGenome={setGenomeMode}
+          lastGenome={lastGenome}
         />
       )}
 

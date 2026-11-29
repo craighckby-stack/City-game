@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Genome Loop runtime state (mutated rules persist here)
+genome-state.json

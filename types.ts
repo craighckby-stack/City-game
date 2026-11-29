@@ -99,3 +99,33 @@ export interface LlmStatusSnapshot {
     lastError: string | null;
   };
 }
+
+// --- Genome Loop (rules-level mutation engine) ---
+// The game's economic constants ("genome") as a live, mutable substrate.
+// The server validates every mutation against hard bounds before applying.
+
+export interface GenomeMutation {
+  key: string; // e.g. "buildings.Industrial.cost"
+  from: number;
+  to: number;
+  note?: string;
+}
+
+export interface GenomeMutationEntry {
+  run: number;
+  ts: string;
+  leg: 'nvidia' | 'gemini' | 'heuristic';
+  model: string;
+  latencyMs: number;
+  reasoning: string;
+  mutations: GenomeMutation[];
+  rejected?: string[];
+}
+
+export interface GenomeSnapshot {
+  genome: Record<string, number>;
+  bounds: Record<string, { min: number; max: number; label: string; unit: string }>;
+  ledger: GenomeMutationEntry[];
+  runCount: number;
+  lastError: string | null;
+}

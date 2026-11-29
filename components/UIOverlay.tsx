@@ -5,6 +5,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   BuildingType,
+  BuildingConfig,
   CityStats,
   AIGoal,
   NewsItem,
@@ -12,6 +13,7 @@ import {
   LlmProviderMode,
   LlmProvenance,
   LlmStatusSnapshot,
+  GenomeMutationEntry,
 } from '../types';
 import { BUILDINGS } from '../constants';
 
@@ -38,6 +40,10 @@ interface UIOverlayProps {
   lastProvenance: LlmProvenance | null;
   onManualStep: () => void;
   isManualStepping: boolean;
+  liveBuildings: Record<BuildingType, BuildingConfig>;
+  genomeMode: boolean;
+  onToggleGenome: (val: boolean) => void;
+  lastGenome: GenomeMutationEntry | null;
 }
 
 
@@ -55,8 +61,9 @@ const ToolButton: React.FC<{
   isSelected: boolean;
   onClick: () => void;
   money: number;
-}> = ({ type, isSelected, onClick, money }) => {
-  const config = BUILDINGS[type];
+  buildings: Record<BuildingType, BuildingConfig>;
+}> = ({ type, isSelected, onClick, money, buildings }) => {
+  const config = buildings[type] || BUILDINGS[type];
   const canAfford = money >= config.cost;
   const isBulldoze = type === BuildingType.None;
   
@@ -109,7 +116,11 @@ const UIOverlay: React.FC<UIOverlayProps> = ({
   llmStatus,
   lastProvenance,
   onManualStep,
-  isManualStepping
+  isManualStepping,
+  liveBuildings,
+  genomeMode,
+  onToggleGenome,
+  lastGenome
 }) => {
   const newsRef = useRef<HTMLDivElement>(null);
   const [cooldownLeft, setCooldownLeft] = useState(0);
@@ -196,6 +207,17 @@ const UIOverlay: React.FC<UIOverlayProps> = ({
                     title="Toggle Autonomous AI Mayor"
                   >
                     <div className={`w-3 h-3 rounded-full bg-white transition-transform ${autonomousMode ? 'translate-x-4' : 'translate-x-0'}`}></div>
+                  </button>
+                </div>
+                {/* Genome Loop Toggle Switch */}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] uppercase tracking-wider font-bold text-fuchsia-300">Genome</span>
+                  <button
+                    onClick={() => onToggleGenome(!genomeMode)}
+                    className={`w-8 h-4 rounded-full transition-colors relative flex items-center px-0.5 ${genomeMode ? 'bg-fuchsia-500' : 'bg-gray-700'}`}
+                    title="Toggle Genome Loop: the game's own AI mutates build costs, income and population rules live (bounded)"
+                  >
+                    <div className={`w-3 h-3 rounded-full bg-white transition-transform ${genomeMode ? 'translate-x-4' : 'translate-x-0'}`}></div>
                   </button>
                 </div>
               </div>
@@ -358,6 +380,30 @@ const UIOverlay: React.FC<UIOverlayProps> = ({
             </div>
           )}
 
+          {/* Genome Loop Mutation Badge */}
+          {lastGenome && (
+            <div className="bg-fuchsia-950/90 text-fuchsia-100 p-2.5 rounded-xl border border-fuchsia-600/60 shadow-xl backdrop-blur-md text-[10px] md:text-xs font-mono">
+              <div className="flex items-center justify-between mb-1 font-bold uppercase tracking-wider text-fuchsia-400">
+                <span className="flex items-center gap-1.5">
+                  <span className={`w-2 h-2 rounded-full ${genomeMode ? 'bg-fuchsia-400 animate-pulse' : 'bg-gray-500'}`}></span>
+                  Genome Loop · Run #{lastGenome.run}
+                </span>
+                <span className="text-[9px] text-fuchsia-300/80">
+                  {lastGenome.leg === 'heuristic' ? 'HEURISTIC' : lastGenome.leg.toUpperCase()} · {lastGenome.model}
+                  {lastGenome.latencyMs > 0 ? ` · ${lastGenome.latencyMs}ms` : ''}
+                </span>
+              </div>
+              <div className="space-y-0.5">
+                {lastGenome.mutations.map((m) => (
+                  <div key={m.key} className="text-fuchsia-100/90">
+                    <span className="text-fuchsia-300">⟡</span> {m.key.replace('buildings.', '').replace('.', ' → ')}: {m.from} → {m.to}
+                  </div>
+                ))}
+              </div>
+              <p className="italic text-fuchsia-200/80 leading-tight mt-1">"{lastGenome.reasoning}"</p>
+            </div>
+          )}
+
           {/* API Quota / Error Banner */}
           {aiEnabled && aiError && (
             <div className="bg-amber-950/95 text-amber-100 p-2.5 rounded-xl border border-amber-500/70 shadow-xl backdrop-blur-md text-[10px] md:text-xs">
@@ -403,6 +449,7 @@ const UIOverlay: React.FC<UIOverlayProps> = ({
                 isSelected={selectedTool === type}
                 onClick={() => onSelectTool(type)}
                 money={stats.money}
+                buildings={liveBuildings}
               />
             ))}
           </div>

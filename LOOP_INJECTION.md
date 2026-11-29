@@ -77,9 +77,9 @@ This game's server (`server.ts`) is a **pure API proxy**: express routes that
 forward to GoogleGenAI. Zero `fs` writes, no test runner, no git pipeline.
 One-shot prompt injection cannot cross that gap. That is the whole failure.
 
-## 4. The two designed paths forward (not yet implemented)
+## 4. The two paths forward (Path A built; Path B designed)
 
-### Path A — Rules-level loop (cheap, observable, recommended first)
+### Path A — Rules-level loop (cheap, observable, recommended first) — **BUILT**
 
 Treat `constants.tsx` as the game's **genome**:
 
@@ -89,15 +89,30 @@ Treat `constants.tsx` as the game's **genome**:
 - `BUILDINGS` economy table (Road $10, House $100/+5 pop, Shop $200/+$15,
   Factory $400/+$40, Park $50/+1 pop)
 
-Add one endpoint: the game's **own** `llmRouter` proposes a bounded patch to
-constants (e.g. "Factory cost 400 -> 350"), the server validates it against
-hard bounds (schema + min/max ranges), applies it, hot-applies it to the
-running game state, and the UI shows provenance ("mutated by loop, run #N").
-Consequences become visible in-game within seconds: build costs, income, and
-the Mayor's behaviour all shift. This is the "interesting to see what happens
-in the game" part, without touching the pipeline.
+The economy table is now a **live substrate** (see `server/genome.ts`):
 
-### Path B — Code-level loop (heavy, real file mutation)
+- `GET /api/genome` — current genome, hard bounds, mutation ledger.
+- `POST /api/genome/evolve` — one evolution cycle. The game's own `llmRouter`
+  chain proposes 1-3 integer mutations (given city stats + recent mutation
+  history); the server validates every proposal against hard bounds, rejects
+  unknown keys / out-of-range values, applies the valid ones, hot-applies them
+  to the running game (costs, income/day, pop/day), persists them to
+  `genome-state.json`, and appends a ledger entry with full provenance.
+- `POST /api/genome/reset` — restore the shipped defaults.
+- **Heuristic leg**: if no LLM keys are configured, a state-aware heuristic
+  (anti-snowball, anti-starvation, housing-stall branches) mutates instead —
+  clearly labeled `leg: "heuristic"` in provenance. The loop never silently stops.
+- **UI**: a "Genome" toggle next to Autopilot; every applied mutation appears
+  in the City Feed (`GENOME #7 (gemini): Industrial cost 400→350. ...`) and in
+  a fuchsia Genome Loop badge with reasoning + model. Tool costs in the
+  toolbar update live. The AI Mayor reacts on his next plan because his
+  context includes the mutated cost table.
+- Verified end-to-end on a fresh clone (no keys -> heuristic leg):
+  evolve applied `Factory cost raised 400 -> 459` with matching reasoning,
+  persisted to `genome-state.json`, cooldown guard fired on immediate
+  re-invocation, reset restored defaults.
+
+### Path B — Code-level loop (heavy, real file mutation) — designed, not run
 
 Point the V1 gauntlet's TARGET at this repo:
 
@@ -111,9 +126,11 @@ Point the V1 gauntlet's TARGET at this repo:
 
 ## 5. Known defects (verified `bunx tsc --noEmit` on a fresh clone)
 
-- `server.ts(416,59): error TS2741` — `GenerateVideosOperation` requires
-  `_fromAPIResponse`; the `videoOps.set(op.name, { op, ownerKey })` call
-  violates the SDK type. Single compile error; cosmetic in dev, blocks strict CI.
+- `server.ts:416` — **fixed**: `videoOps` stored `{ op, ownerKey }` wrappers
+  but passed the wrapper itself to `ai.operations.getVideosOperation`, which
+  both broke the `GenerateVideosOperation` type and would have failed at
+  runtime (polling an operation with no `name`). Now passes `storedOp.op`.
+  `bunx tsc --noEmit` is clean on a fresh clone.
 - `README.md` was gutted to one line by commit `98625bb` (this file partly
   restores the record).
 - No persistence: city state lives in React state; a refresh resets the city.
@@ -124,11 +141,17 @@ Point the V1 gauntlet's TARGET at this repo:
 
 ```bash
 bun install
-bunx tsc --noEmit        # expect exactly the server.ts:416 error
+bunx tsc --noEmit        # clean
 GEMINI_API_KEY=... bun run server.ts   # or NVIDIA_API_KEY for leg 1
 # Start screen -> enable AI + Autonomous -> watch the news feed:
 #   "AI Mayor Plan: <reasoning>" then "AI Mayor built <X> at (x, y)"
-# Check provider provenance: GET /api/llm/status
+# Toggle GENOME (fuchsia switch) -> watch the feed for "GENOME #n ..."
+#   and the mutation badge; tool costs update live.
+# Inspect / reset the loop:
+#   curl localhost:3000/api/genome
+#   curl -X POST localhost:3000/api/genome/evolve -H 'Content-Type: application/json' \
+#     -d '{"day":34,"money":2150,"population":180,"buildingCounts":{"Industrial":3}}'
+#   curl -X POST localhost:3000/api/genome/reset
 ```
 
 ## 7. Status summary
@@ -140,6 +163,6 @@ GEMINI_API_KEY=... bun run server.ts   # or NVIDIA_API_KEY for leg 1
 | Provenance on AI artifacts | Shipped, verified |
 | Cost/pacing discipline (throttles, dice gate) | Shipped, verified |
 | Live file mutation from inside the game | **Not implemented** (structurally impossible without substrate) |
-| Rules-level genome endpoint (constants.tsx) | **Designed, not built** |
-| TARGET gauntlet against this repo | **Designed, not run** |
-| `server.ts:416` type error | Known, unfixed |
+| Rules-level genome loop (constants.tsx) | **Built, verified** (`server/genome.ts` + `/api/genome` endpoints + UI toggle/badge) |
+| Code-level TARGET gauntlet against this repo | **Designed, not run** |
+| `server.ts:416` wrapper bug (type + runtime) | **Fixed** (tsc clean) |
