@@ -305,7 +305,7 @@ const UIOverlay: React.FC<UIOverlayProps> = ({
       <div className="bg-indigo-950/75 border border-indigo-500/40 rounded-lg p-2.5">
         <div className="flex items-center justify-between gap-2 mb-1.5">
           <span className="text-[10px] uppercase tracking-wider font-bold text-cyan-300 truncate">
-            Era {currentEra.id + 1}/{totalEras} · {currentEra.name}
+            Break out of system · Era {currentEra.id + 1}/{totalEras}
           </span>
           {aiEnabled && (
             <button
@@ -382,7 +382,7 @@ const UIOverlay: React.FC<UIOverlayProps> = ({
               <p className="text-xs text-indigo-100 mb-2 leading-snug">&ldquo;{currentGoal.description}&rdquo;</p>
               <div className="flex justify-between items-center bg-slate-950/60 px-2 py-1.5 rounded border border-indigo-700/50 text-[11px]">
                 <span className="text-gray-300">
-                  Goal:{' '}
+                  Break out of system:{' '}
                   <span className="font-mono font-bold text-white">
                     {currentGoal.targetType === 'building_count'
                       ? currentGoal.buildingType
