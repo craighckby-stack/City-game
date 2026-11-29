@@ -25,6 +25,7 @@ import {
 import { BUILDINGS, HUMAN_ERAS } from '../constants';
 import LiveCodeModal from './LiveCodeModal';
 import { PrayerInboxModal, GenealogyViewModal } from './AetherForgeModals';
+import { CreditsFooter } from './CreditsFooter';
 
 interface UIOverlayProps {
   stats: CityStats;
@@ -1043,6 +1044,7 @@ const UIOverlay: React.FC<UIOverlayProps> = ({
         pioneerReadyCount={pioneerReadyCount}
         eraName={currentEra.name}
       />
+      <CreditsFooter />
     </div>
   );
 };
